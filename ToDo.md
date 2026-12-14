@@ -1,0 +1,23 @@
+# ToDo
+
+## Deploy
+- [ ] Primeiro deploy no sony (porta 26010), seguindo [docs/deploy.md](docs/deploy.md)
+  - [ ] decidir o domínio (sem `_`: `pa2-cameras.pilger.dev.br`?)
+  - [ ] `.env`: `PORT=26010`, `NVR_BIND=127.0.0.1`, pastas de gravação e backup
+  - [ ] nginx (WebSocket, sem buffer, timeout longo) + `cloudflared tunnel route dns pilgerdev <domínio>`
+  - [ ] backup da configuração numa pasta que vá para outro disco (fora do `backup.sh`)
+- [ ] Testar com câmeras de verdade: Intelbras/Dahua, XMeye, Tapo, uma ONVIF genérica, uma H.265
+- [ ] Testar no celular (Android e iPhone) e instalar o PWA
+- [x] CI (`.github/workflows/ci.yml`): lint, typecheck, test, build e `docker build`
+
+## Funcionalidades
+- [ ] Zonas/máscaras de movimento (desenhar na imagem)
+- [ ] Notificações de movimento (Web Push no PWA, Telegram)
+- [ ] PTZ (mover câmeras motorizadas) via ONVIF
+- [ ] Detecção de pessoas/veículos (IA local, opcional)
+- [ ] Assistir várias câmeras sincronizadas na gravação
+- [ ] Exportar um intervalo (juntar vários trechos num arquivo)
+- [ ] Backup criptografado (senha) e envio para outro lugar (S3, rclone)
+- [ ] Aceleração de hardware configurável pela tela
+- [ ] Inglês na interface (i18n)
+- [ ] Re-indexar gravações antigas copiadas de outra máquina

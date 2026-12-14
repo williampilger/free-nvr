@@ -1,0 +1,141 @@
+/**
+ * Authenty AE - Bom Princípio-RS  |  github.com/authentyAE
+ * by: will.i.am                   |  github.com/williampilger
+ *
+ * 2026.12.14 - Cliente da API (front) - base: webcast
+ *
+ * ⚠️ DIRETRIZ: TODO fetch do front é feito AQUI. Componentes chamam API.<domínio>.<ação>(...).
+ * `basicFetch` NUNCA lança exceção: retorna { conex, reqStat, success, data, msg }.
+ * Vídeo (ao vivo e gravado) e fotos não passam por aqui: são URLs usadas direto no <video>/<img> (ver `urls`).
+ */
+import { toast } from 'react-toastify';
+import {
+    cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
+    type DiscoveredDevice, type EventInfo, type SegmentInfo, type Settings, type SettingsInfo, type SystemInfo, type UserInfo, type UserSaveData,
+} from '@nvr/shared';
+
+export type resultType<T> = { conex: boolean, reqStat: number, success: boolean, data: T, msg: string };
+
+type FetchOptions = {
+    /** exibe toast de erro (padrão: true) */
+    alertError?: boolean;
+    /** exibe toast de sucesso com a msg da API (padrão: false) */
+    alertSuccess?: boolean;
+    retryAttempts?: number;
+    retryDelay_ms?: number;
+    signal?: AbortSignal;
+};
+
+/**
+ * Servidor fora do ar atrás de um proxy/túnel: quem responde é o intermediário, com uma página de erro própria.
+ * Toda resposta do nosso servidor leva o header `X-NVR-App` (next.config.ts); sem ele, veio de outro lugar.
+ */
+export function serverDown(res: Response) {
+    return !res.headers.has('X-NVR-App');
+}
+
+async function basicFetch<T = unknown>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', endpoint: string, body?: unknown, options: FetchOptions = {}): Promise<resultType<T>> {
+    const { alertError = true, alertSuccess = false, retryAttempts = method === 'GET' ? 1 : 0, retryDelay_ms = 600 } = options;
+
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const res = await fetch(`/api/${endpoint}`, {
+                method,
+                credentials: 'same-origin',
+                headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+                body: body === undefined ? undefined : JSON.stringify(body),
+                signal: options.signal,
+                cache: 'no-store',
+            });
+            if (serverDown(res)) throw new Error('server down');
+            const ct = res.headers.get('content-type') ?? '';
+            const data = ct.includes('application/json') ? await res.json() : await res.text();
+            const msg = typeof data === 'object' && data && 'msg' in data ? String((data as { msg: string }).msg) : '';
+
+            if (!res.ok && alertError) {
+                const issues = typeof data === 'object' && data && 'issues' in data ? (data as { issues: { path: string, message: string }[] }).issues : null;
+                toast.error(issues?.length ? issues.map(i => i.message).join('; ') : cleanMsg(msg) || `Erro ${res.status}`);
+            }
+            if (res.ok && alertSuccess && msg) toast.success(cleanMsg(msg));
+            return { conex: true, reqStat: res.status, success: res.ok, data: data as T, msg };
+        } catch (e) {
+            if ((e as Error).name === 'AbortError') return { conex: true, reqStat: 0, success: false, data: undefined as T, msg: 'cancelado' };
+            if (attempt < retryAttempts) { await new Promise(r => setTimeout(r, retryDelay_ms)); continue; }
+            if (alertError) toast.error('Sem conexão com o servidor');
+            return { conex: false, reqStat: 0, success: false, data: undefined as T, msg: 'Sem conexão' };
+        }
+    }
+}
+
+// ─── URLs (vídeo e fotos) ───────────────────────────────────────────────────
+
+export const urls = {
+    /** WebSocket do ao vivo (go2rtc, pelo gateway) */
+    live: (stream: string) => `/live/api/ws?src=${encodeURIComponent(stream)}`,
+    snapshot: (cameraId: number, sub = false) => `/api/cameras/${cameraId}/snapshot${sub ? '?sub=1' : ''}`,
+    segment: (id: number) => `/api/segments/${id}/file`,
+    segmentDownload: (id: number) => `/api/segments/${id}/file?download=1`,
+    eventSnapshot: (id: number) => `/api/events/${id}/snapshot`,
+    backup: (name: string) => `/api/backups/${encodeURIComponent(name)}`,
+    exportConfig: () => '/api/backups/export',
+};
+
+// ─── Endpoints ──────────────────────────────────────────────────────────────
+
+const API = {
+    state: () => basicFetch<AppState>('GET', 'state', undefined, { alertError: false, retryAttempts: 2 }),
+    setup: {
+        create: (data: { name: string, login: string, password: string, systemName?: string, deviceName?: string }) => basicFetch('POST', 'setup', data),
+        restore: (backup: unknown) => basicFetch<{ cameras: number, users: number }>('POST', 'setup/restore', backup),
+    },
+    auth: {
+        login: (data: { login: string, password: string, deviceName?: string }) => basicFetch('POST', 'auth/login', data),
+        logout: () => basicFetch('POST', 'auth/logout', undefined, { alertError: false }),
+    },
+    me: {
+        update: (data: { name?: string, deviceName?: string }) => basicFetch('PATCH', 'me', data, { alertSuccess: true }),
+        password: (currentPassword: string, newPassword: string) => basicFetch<{ outrosAparelhos: number }>('POST', 'me/password', { currentPassword, newPassword }),
+        sessions: () => basicFetch<{ aparelhos: DeviceSessionInfo[] }>('GET', 'me/sessions'),
+        revokeSession: (id: number) => basicFetch('DELETE', `me/sessions/${id}`, undefined, { alertSuccess: true }),
+    },
+    cameras: {
+        list: (opts?: FetchOptions) => basicFetch<{ cameras: CameraInfo[] }>('GET', 'cameras', undefined, opts),
+        get: (id: number) => basicFetch<{ camera: CameraDetail }>('GET', `cameras/${id}`),
+        create: (data: CameraSaveData) => basicFetch<{ camera: CameraDetail }>('POST', 'cameras', data, { alertSuccess: true }),
+        update: (id: number, data: CameraSaveData) => basicFetch<{ camera: CameraDetail }>('PUT', `cameras/${id}`, data, { alertSuccess: true }),
+        remove: (id: number, purgeRecordings: boolean) => basicFetch('DELETE', `cameras/${id}`, { purgeRecordings }, { alertSuccess: true }),
+        order: (ids: number[]) => basicFetch('PUT', 'cameras/order', { ids }),
+        test: (sourceMain: string, sourceSub: string | null) => basicFetch<CameraTestResult>('POST', 'cameras/test', { sourceMain, sourceSub }),
+        segments: (id: number, from: Date, to: Date, signal?: AbortSignal) => basicFetch<{ segments: SegmentInfo[], events: EventInfo[] }>('GET', `cameras/${id}/segments?from=${from.toISOString()}&to=${to.toISOString()}`, undefined, { signal }),
+    },
+    events: {
+        list: (q: { cameraId?: number, before?: string, from?: string, limit?: number }) => {
+            const p = new URLSearchParams();
+            for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
+            return basicFetch<{ events: EventInfo[], hasMore: boolean }>('GET', `events?${p}`);
+        },
+    },
+    discover: {
+        scan: () => basicFetch<{ devices: DiscoveredDevice[], subnets: string[] }>('GET', 'discover', undefined, { retryAttempts: 0 }),
+        onvif: (data: { host: string, port: number, user: string, password: string }) => basicFetch<{ profiles: { url: string, name: string | null }[] }>('POST', 'discover/onvif', data),
+    },
+    users: {
+        list: () => basicFetch<{ users: UserInfo[] }>('GET', 'users'),
+        create: (data: UserSaveData) => basicFetch<{ user: UserInfo }>('POST', 'users', data, { alertSuccess: true }),
+        update: (id: number, data: UserSaveData) => basicFetch<{ user: UserInfo }>('PUT', `users/${id}`, data, { alertSuccess: true }),
+        remove: (id: number) => basicFetch('DELETE', `users/${id}`, undefined, { alertSuccess: true }),
+    },
+    settings: {
+        get: () => basicFetch<SettingsInfo>('GET', 'settings'),
+        save: (data: Partial<Settings>) => basicFetch<SettingsInfo>('PUT', 'settings', data, { alertSuccess: true }),
+    },
+    system: () => basicFetch<SystemInfo>('GET', 'system'),
+    backups: {
+        list: () => basicFetch<{ backups: BackupFileInfo[] }>('GET', 'backups'),
+        create: () => basicFetch<{ name: string }>('POST', 'backups', undefined, { alertSuccess: true }),
+        remove: (name: string) => basicFetch('DELETE', `backups/${encodeURIComponent(name)}`, undefined, { alertSuccess: true }),
+        restore: (backup: unknown) => basicFetch('POST', 'backups/restore', backup, { alertSuccess: true }),
+    },
+};
+
+export default API;

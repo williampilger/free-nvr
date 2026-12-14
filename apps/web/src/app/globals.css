@@ -1,0 +1,220 @@
+/*
+ * Authenty AE - Bom Princípio-RS  |  github.com/authentyAE
+ * by: will.i.am                   |  github.com/williampilger
+ *
+ * 2026.12.14 - Tema (base: webcast). Escuro: o vídeo é o centro, a interface some ao redor.
+ *
+ * ⚠️ ATENÇÃO: NÃO usar cores, em momento ALGUM, que não estejam nesta paleta.
+ *    Se for necessário, criar novas cores AQUI, com nome coerente que remeta à função.
+ *    Uso no Tailwind: bg-surface, text-ink-muted, border-line, bg-accent...
+ */
+@import "tailwindcss";
+
+@theme {
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, monospace;
+
+    /* Superfícies */
+    --color-app: #0e1014;          /* fundo da aplicação */
+    --color-surface: #171a21;      /* painéis */
+    --color-surface-alt: #1d212a;  /* cabeçalhos de grupo, campos */
+    --color-surface-hover: #252a35;
+    --color-surface-selected: #1f3350;
+    --color-stage: #000000;        /* fundo do vídeo */
+    --color-overlay: rgb(0 0 0 / .6);        /* faixas sobre o vídeo */
+    --color-overlay-strong: rgb(0 0 0 / .78);
+
+    /* Linhas */
+    --color-line: #2a2f3b;
+    --color-line-strong: #3b4252;
+
+    /* Texto */
+    --color-ink: #e9ecf3;
+    --color-ink-muted: #a0a8b9;
+    --color-ink-faint: #6c7486;
+    --color-ink-inverse: #ffffff;
+
+    /* Ações / marca */
+    --color-accent: #3d7cff;
+    --color-accent-strong: #2a62d9;
+    --color-accent-soft: rgb(61 124 255 / .18);
+
+    /* No ar */
+    --color-live: #ff3b4e;
+    --color-live-strong: #d92638;
+    --color-live-soft: rgb(255 59 78 / .16);
+
+    /* Estados */
+    --color-ok: #2fbf71;
+    --color-ok-soft: rgb(47 191 113 / .16);
+    --color-warn: #e9a23b;
+    --color-warn-soft: rgb(233 162 59 / .16);
+    --color-danger: #ff5a5f;
+    --color-danger-soft: rgb(255 90 95 / .14);
+    --color-info: #5aa9ff;
+    --color-info-soft: rgb(90 169 255 / .14);
+
+    /* Linha do tempo: trecho gravado, trecho com movimento, agulha (posição do player) */
+    --color-tl-bg: #11141a;
+    --color-tl-rec: #2f5fbf;
+    --color-tl-motion: #e9a23b;
+    --color-tl-needle: #ffffff;
+
+    /* Marca do desenvolvedor (identidade william.pilger) - só no DevCredit */
+    --color-dev-brand: #0b1020;
+    --color-dev-brand-ink: #e8ecf6;
+    --color-dev-brand-dot: #3d8bff;
+
+    --spacing-header: 52px;
+    --spacing-tabbar: 60px;
+}
+
+html, body { height: 100%; }
+
+body {
+    background: var(--color-app);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    color-scheme: dark;
+}
+
+/* ⚠️ Classes próprias em @layer components: assim os utilitários do Tailwind (hidden, md:flex, h-...) sempre vencem. */
+@layer components {
+.inp {
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-surface-alt);
+    color: var(--color-ink);
+    font-size: 14px;
+    outline: none;
+    min-width: 0;
+}
+.inp::placeholder { color: var(--color-ink-faint); }
+.inp:focus {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+.inp:disabled { color: var(--color-ink-muted); opacity: .7; }
+
+.btn {
+    height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-surface-alt);
+    color: var(--color-ink);
+    font-size: 14px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color .12s, border-color .12s;
+}
+.btn:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn-primary { background: var(--color-accent); border-color: var(--color-accent-strong); color: var(--color-ink-inverse); }
+.btn-primary:hover:not(:disabled) { background: var(--color-accent-strong); }
+.btn-live { background: var(--color-live); border-color: var(--color-live-strong); color: var(--color-ink-inverse); }
+.btn-live:hover:not(:disabled) { background: var(--color-live-strong); }
+.btn-danger { color: var(--color-danger); border-color: var(--color-danger); background: transparent; }
+.btn-danger:hover:not(:disabled) { background: var(--color-danger-soft); }
+.btn-ghost { border-color: transparent; background: transparent; }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-xs { height: 28px; padding: 0 10px; font-size: 13px; }
+.btn-lg { height: 56px; padding: 0 22px; font-size: 17px; border-radius: 12px; font-weight: 600; }
+
+/* Botões redondos da barra de controle (sobre o vídeo) */
+.ctl {
+    /* encolhe junto (redondo, pelo aspect-ratio) quando a barra não cabe na tela estreita; nunca abaixo de 40px */
+    width: 48px;
+    height: auto;
+    aspect-ratio: 1;
+    min-width: 40px;
+    border-radius: 999px;
+    border: 1px solid var(--color-line-strong);
+    background: var(--color-overlay-strong);
+    color: var(--color-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    cursor: pointer;
+    flex-shrink: 1;
+    transition: background-color .12s;
+}
+.ctl:hover:not(:disabled) { background: var(--color-surface-hover); }
+.ctl:disabled { opacity: .45; cursor: default; }
+.ctl-on { background: var(--color-accent); border-color: var(--color-accent-strong); color: var(--color-ink-inverse); }
+
+.lbl {
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--color-ink-muted);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    font-weight: 600;
+}
+
+.panel {
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: 14px;
+}
+
+.chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--color-surface-alt);
+    color: var(--color-ink-muted);
+    white-space: nowrap;
+}
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--color-line-strong); border-radius: 6px; border: 2px solid var(--color-surface); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ─── Mobile ────────────────────────────────────────────────────────────────
+   Alvo de toque >= 44px e fonte >= 16px nos inputs (evita zoom do iOS). */
+@layer components {
+@media (max-width: 767px) {
+    body { font-size: 15px; }
+    .inp { height: 46px; font-size: 16px; padding: 0 12px; border-radius: 10px; }
+    .btn { height: 46px; font-size: 15px; padding: 0 16px; border-radius: 10px; }
+    .btn-xs { height: 36px; font-size: 14px; padding: 0 12px; }
+    .btn-lg { height: 60px; font-size: 18px; }
+    .ctl { width: 52px; }
+    .lbl { font-size: 12px; }
+}}
+
+/* ponto pulsante "ao vivo" */
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.live-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--color-live); animation: live-pulse 1.6s ease-in-out infinite; }
+
+/* área segura (iPhone com notch / barra de gestos) */
+.pb-safe { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.pt-safe { padding-top: env(safe-area-inset-top); }
+
+/* go2rtc player (<nvr-video>): o <video> dentro dele ocupa a caixa toda */
+nvr-video { display: block; width: 100%; height: 100%; }
+nvr-video video { object-fit: contain; background: var(--color-stage); }
+.fit-cover nvr-video video { object-fit: cover; }
+
+/* barra de abas do celular */
+.pb-tabbar { padding-bottom: calc(var(--spacing-tabbar) + env(safe-area-inset-bottom)); }
+@media (min-width: 768px) { .pb-tabbar { padding-bottom: 0; } }

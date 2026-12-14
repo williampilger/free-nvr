@@ -1,0 +1,324 @@
+'use client';
+/**
+ * Authenty AE - Bom Princípio-RS  |  github.com/authentyAE
+ * by: will.i.am                   |  github.com/williampilger
+ *
+ * 2026.12.14 - Adicionar / editar câmera
+ *
+ * Caminho mais curto para quem não entende de câmera:
+ *  1. "Procurar na rede" acha as câmeras (ONVIF, XMeye, porta RTSP aberta) e já preenche o IP e o tipo;
+ *  2. escolhe a marca (ou ONVIF), põe usuário e senha;
+ *  3. "Testar" mostra a foto da câmera (principal e secundária) antes de salvar.
+ * Quem sabe o que quer: "Endereço manual" (RTSP/HTTP) ou "Avançado" (qualquer fonte do go2rtc), e os endereços
+ * gerados podem ser editados à mão em "Endereços".
+ */
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useMemo, useState } from 'react';
+import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdSave } from 'react-icons/md';
+import { toast } from 'react-toastify';
+import {
+    CAMERA_PRESETS, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, TRANSCODE_LABEL, TRANSCODES, presetByKey, redactUrl,
+    type CameraSaveData, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
+} from '@nvr/shared';
+import API from '@/api';
+import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, Select, Spinner, useConfirm } from '@/components/ui';
+
+const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connection'> = {
+    name: '', enabled: true, recordMode: 'continuous', recordAudio: true, transcode: 'copy', retentionDays: null,
+    motionEnabled: true, motionSensitivity: 50, preSeconds: 5, postSeconds: 10,
+};
+
+const withDefaults = (key: string, base: Partial<ConnectionValues> = {}): ConnectionValues => {
+    const p = presetByKey(key);
+    return { preset: p.key, port: p.defaults.port ?? null, user: p.defaults.user ?? '', channel: p.defaults.channel ?? null, device: p.defaults.device ?? '', password: '', host: '', url: '', subUrl: '', ...base };
+};
+
+export default function CameraEditView({ id }: { id: number | null }) {
+    const router = useRouter();
+    const first = useSearchParams().get('primeira') === '1';
+    const [loaded, setLoaded] = useState(!id);
+    const [form, setForm] = useState(DEFAULT_FORM);
+    const [conn, setConn] = useState<ConnectionValues>(() => withDefaults('onvif'));
+    /** endereços escolhidos à mão (perfis ONVIF ou edição): não são recalculados pelo formulário */
+    const [manual, setManual] = useState<{ main: string, sub: string } | null>(null);
+    const [showSources, setShowSources] = useState(false);
+    const [test, setTest] = useState<CameraTestResult | null>(null);
+    const [testing, setTesting] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [profiles, setProfiles] = useState<{ url: string, name: string | null }[] | null>(null);
+    const [scanOpen, setScanOpen] = useState(false);
+    const [removeOpen, setRemoveOpen] = useState(false);
+    const [purge, setPurge] = useState(false);
+    const { confirm, node } = useConfirm();
+
+    useEffect(() => {
+        if (!id) return;
+        void API.cameras.get(id).then(r => {
+            if (!r.success) { router.replace('/config/cameras'); return; }
+            const c = r.data.camera;
+            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
+            const cv = c.connection ? withDefaults(c.connection.preset, c.connection) : withDefaults('custom', { url: c.sourceMain, subUrl: c.sourceSub ?? '' });
+            setConn(cv);
+            const built = presetByKey(cv.preset).build(cv);
+            if (built.main !== c.sourceMain || (built.sub ?? '') !== (c.sourceSub ?? '')) setManual({ main: c.sourceMain, sub: c.sourceSub ?? '' });
+            setLoaded(true);
+        });
+    }, [id, router]);
+
+    const preset = presetByKey(conn.preset);
+    const built = useMemo(() => preset.build(conn), [preset, conn]);
+    const sources = manual ?? { main: built.main, sub: built.sub ?? '' };
+    const setF = (p: Partial<typeof form>) => setForm(f => ({ ...f, ...p }));
+    const setC = (p: Partial<ConnectionValues>) => { setConn(c => ({ ...c, ...p })); setTest(null); };
+    const changePreset = (key: string) => {
+        setConn(c => withDefaults(key, { host: c.host, user: c.user || presetByKey(key).defaults.user || '', password: c.password }));
+        setManual(null);
+        setProfiles(null);
+        setTest(null);
+    };
+
+    const runTest = async () => {
+        if (!sources.main) { toast.error('Preencha os dados da câmera'); return; }
+        setTesting(true);
+        setTest(null);
+        const r = await API.cameras.test(sources.main, sources.sub || null);
+        setTesting(false);
+        if (r.success) setTest(r.data);
+    };
+
+    const findProfiles = async () => {
+        if (!conn.host) { toast.error('Informe o IP da câmera'); return; }
+        setTesting(true);
+        const r = await API.discover.onvif({ host: conn.host.trim(), port: conn.port ?? 80, user: conn.user ?? '', password: conn.password ?? '' });
+        setTesting(false);
+        if (!r.success) return;
+        if (!r.data.profiles.length) { toast.warn('A câmera não respondeu com perfis. Confira IP, porta (geralmente 80, 8000 ou 8080), usuário e senha.'); return; }
+        setProfiles(r.data.profiles);
+        setManual({ main: r.data.profiles[0].url, sub: r.data.profiles[1]?.url ?? '' });
+        setTest(null);
+        toast.success(`${r.data.profiles.length} perfil(is) encontrado(s)`);
+    };
+
+    const pickDevice = (d: DiscoveredDevice) => {
+        const key = d.kinds.includes('onvif') ? 'onvif' : d.kinds.includes('dvrip') ? 'xmeye' : conn.preset === 'onvif' || conn.preset === 'xmeye' ? 'rtsp' : conn.preset;
+        const base = withDefaults(key, { host: d.host, user: conn.user || presetByKey(key).defaults.user || '', password: conn.password });
+        if (key === 'onvif' && d.port) base.port = d.port;
+        if (key === 'rtsp') base.url = `rtsp://${d.host}:554/`;
+        setConn(base);
+        setManual(null);
+        setProfiles(null);
+        setTest(null);
+        if (!form.name) setF({ name: d.name ? d.name.slice(0, 60) : `Câmera ${d.host}` });
+        setScanOpen(false);
+        if (key === 'rtsp') toast.info('Câmera com RTSP: escolha a marca (ou complete o endereço) e teste');
+    };
+
+    const save = async () => {
+        if (!form.name.trim()) { toast.error('Dê um nome para a câmera'); return; }
+        if (!sources.main) { toast.error('Preencha os dados de conexão'); return; }
+        if (!test?.main.ok && !(await confirm('Salvar sem testar?', 'A conexão não foi testada (ou o teste falhou). Salvar mesmo assim?', { ok: 'Salvar' }))) return;
+        setSaving(true);
+        const data: CameraSaveData = { ...form, sourceMain: sources.main, sourceSub: sources.sub || null, connection: conn };
+        const r = id ? await API.cameras.update(id, data) : await API.cameras.create(data);
+        setSaving(false);
+        if (r.success) router.push(first ? '/' : '/config/cameras');
+    };
+
+    const remove = async () => {
+        if (!id) return;
+        if ((await API.cameras.remove(id, purge)).success) router.push('/config/cameras');
+    };
+
+    if (!loaded) return <Spinner />;
+    const events = form.recordMode === 'events';
+
+    return (
+        <>
+            {node}
+            <PageHeader title={id ? `Câmera: ${form.name || '...'}` : 'Adicionar câmera'}
+                actions={<Link href="/config/cameras" className="btn btn-ghost"><MdArrowBack /> Câmeras</Link>} />
+            {first && <div className="mb-4"><Notice kind="ok">Sistema criado! Agora adicione a primeira câmera. A câmera precisa estar ligada e na mesma rede deste servidor.</Notice></div>}
+
+            <div className="flex flex-col gap-4">
+                <Card title="1. Conexão" actions={<button className="btn btn-xs" onClick={() => setScanOpen(true)}><MdManageSearch /> Procurar na rede</button>}>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="Marca / tipo" className="sm:col-span-2">
+                            <Select value={conn.preset} onChange={changePreset} options={CAMERA_PRESETS.map(p => ({ value: p.key, label: p.label, group: p.group }))} />
+                        </Field>
+                        {preset.fields.map(f => <ConnField key={f} f={f} conn={conn} setC={setC} />)}
+                    </div>
+                    {preset.hint && <p className="mt-2 text-[12px] text-ink-faint">{preset.hint}</p>}
+
+                    {conn.preset === 'onvif' && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button className="btn btn-xs" onClick={() => void findProfiles()} disabled={testing}><MdManageSearch /> Buscar perfis</button>
+                            {profiles && <span className="text-[12px] text-ink-muted">{profiles.length} perfil(is): escolha em Endereços, se quiser trocar</span>}
+                        </div>
+                    )}
+
+                    <div className="mt-3 rounded-lg border border-line bg-surface-alt p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="lbl">Endereços {manual && '(escolhidos à mão)'}</span>
+                            <div className="flex gap-1">
+                                {manual && <button className="btn btn-ghost btn-xs" onClick={() => { setManual(null); setProfiles(null); }}>Voltar ao automático</button>}
+                                <button className="btn btn-ghost btn-xs" onClick={() => setShowSources(s => !s)}><MdEdit /> {showSources ? 'Fechar' : 'Ver / editar'}</button>
+                            </div>
+                        </div>
+                        {!showSources
+                            ? (
+                                <div className="mt-1 break-all font-mono text-[12px] text-ink-muted">
+                                    <div>principal: {sources.main ? redactUrl(sources.main) : '-'}</div>
+                                    <div>secundária: {sources.sub ? redactUrl(sources.sub) : 'nenhuma (a grade e o movimento usam a principal)'}</div>
+                                </div>
+                            )
+                            : (
+                                <div className="mt-2 flex flex-col gap-2">
+                                    {profiles && profiles.length > 1 && (
+                                        <div className="grid gap-2 sm:grid-cols-2">
+                                            <Field label="Perfil principal"><Select value={sources.main} onChange={v => setManual({ main: v, sub: sources.sub })} options={profiles.map(p => ({ value: p.url, label: p.name ?? redactUrl(p.url) }))} /></Field>
+                                            <Field label="Perfil secundário"><Select value={sources.sub} onChange={v => setManual({ main: sources.main, sub: v })} options={[{ value: '', label: 'nenhum' }, ...profiles.map(p => ({ value: p.url, label: p.name ?? redactUrl(p.url) }))]} /></Field>
+                                        </div>
+                                    )}
+                                    <Field label="Principal (gravação)"><Input value={sources.main} onChange={v => setManual({ main: v, sub: sources.sub })} className="font-mono text-[12px]" /></Field>
+                                    <Field label="Secundária (grade e movimento, opcional)"><Input value={sources.sub} onChange={v => setManual({ main: sources.main, sub: v })} className="font-mono text-[12px]" /></Field>
+                                    <p className="text-[12px] text-ink-faint">Qualquer fonte que o go2rtc aceita (rtsp://, onvif://, dvrip://, http://, ffmpeg:...). ⚠️ Mostra a senha da câmera.</p>
+                                </div>
+                            )}
+                    </div>
+
+                    <div className="mt-3">
+                        <button className="btn btn-primary" onClick={() => void runTest()} disabled={testing}><MdNetworkCheck /> {testing ? 'Testando... (até 30 s)' : 'Testar conexão'}</button>
+                    </div>
+                    {test && (
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                            <TestBox label="Principal" r={test.main} />
+                            {test.sub && <TestBox label="Secundária" r={test.sub} />}
+                        </div>
+                    )}
+                </Card>
+
+                <Card title="2. Identificação">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="Nome"><Input value={form.name} onChange={v => setF({ name: v })} placeholder="Ex.: Garagem, Portão, Quintal" maxLength={60} /></Field>
+                        <div className="flex items-end"><Checkbox checked={form.enabled} onChange={v => setF({ enabled: v })} label="Ligada" hint="Desligada: não grava nem aparece no ao vivo" /></div>
+                    </div>
+                </Card>
+
+                <Card title="3. Gravação">
+                    <div className="flex flex-col gap-2">
+                        {RECORD_MODES.map(m => (
+                            <label key={m} className={`panel flex cursor-pointer items-center gap-3 p-3 ${form.recordMode === m ? 'border-accent bg-accent-soft' : 'bg-surface-alt'}`}>
+                                <input type="radio" name="mode" className="h-5 w-5 accent-accent" checked={form.recordMode === m} onChange={() => setF({ recordMode: m })} />
+                                <span>{RECORD_MODE_LABEL[m]}</span>
+                            </label>
+                        ))}
+                    </div>
+                    {form.recordMode !== 'off' && (
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                            <Field label="Guardar por (dias)" hint="Vazio = o padrão do sistema"><NumberInput value={form.retentionDays} onChange={v => setF({ retentionDays: v })} min={1} max={3650} placeholder="padrão" /></Field>
+                            <Field label="Vídeo"><Select value={form.transcode} onChange={v => setF({ transcode: v })} options={TRANSCODES.map(t => ({ value: t, label: TRANSCODE_LABEL[t] }))} /></Field>
+                            <Checkbox checked={form.recordAudio} onChange={v => setF({ recordAudio: v })} label="Gravar o áudio (se a câmera tiver)" />
+                        </div>
+                    )}
+                </Card>
+
+                <Card title="4. Movimento">
+                    <Checkbox checked={form.motionEnabled || events} disabled={events} onChange={v => setF({ motionEnabled: v })}
+                        label="Detectar movimento" hint={events ? 'Obrigatório no modo "gravar só quando houver movimento"' : 'Marca os movimentos na linha do tempo e na tela Eventos'} />
+                    {(form.motionEnabled || events) && (
+                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                            <Field label={`Sensibilidade: ${form.motionSensitivity}`} hint="Muitos alarmes falsos (vento, chuva)? Diminua." className="sm:col-span-3">
+                                <input type="range" min={1} max={100} value={form.motionSensitivity} onChange={e => setF({ motionSensitivity: Number(e.target.value) })} className="w-full accent-accent" />
+                            </Field>
+                            {events && <Field label="Segundos antes" hint="Gravados antes do movimento"><NumberInput value={form.preSeconds} onChange={v => setF({ preSeconds: v ?? 5 })} min={0} max={60} /></Field>}
+                            <Field label="Segundos depois" hint="Sem movimento por este tempo = fim do evento"><NumberInput value={form.postSeconds} onChange={v => setF({ postSeconds: v ?? 10 })} min={2} max={300} /></Field>
+                        </div>
+                    )}
+                </Card>
+
+                <div className="flex flex-wrap items-center gap-2">
+                    <button className="btn btn-primary btn-lg" onClick={() => void save()} disabled={saving}><MdSave /> {saving ? 'Salvando...' : 'Salvar'}</button>
+                    {id && <button className="btn btn-danger ml-auto" onClick={() => setRemoveOpen(true)}><MdDelete /> Remover câmera</button>}
+                </div>
+            </div>
+
+            <ScanModal open={scanOpen} onClose={() => setScanOpen(false)} onPick={pickDevice} />
+            <Modal open={removeOpen} onClose={() => setRemoveOpen(false)} title="Remover câmera?"
+                footer={<><button className="btn" onClick={() => setRemoveOpen(false)}>Cancelar</button><button className="btn btn-live" onClick={() => void remove()}>Remover</button></>}>
+                <p>A câmera <b>{form.name}</b> para de gravar e sai do ao vivo.</p>
+                <div className="mt-3"><Checkbox checked={purge} onChange={setPurge} label="Apagar também todas as gravações dela agora" hint="Sem marcar, as gravações continuam até vencer a retenção" /></div>
+            </Modal>
+        </>
+    );
+}
+
+function ConnField({ f, conn, setC }: { f: PresetField, conn: ConnectionValues, setC: (p: Partial<ConnectionValues>) => void }) {
+    const label = PRESET_FIELD_LABEL[f];
+    if (f === 'port' || f === 'channel') return <Field label={label}><NumberInput value={conn[f]} onChange={v => setC({ [f]: v })} min={1} max={f === 'port' ? 65535 : 256} /></Field>;
+    if (f === 'password') return <Field label={label}><Input type="password" value={conn.password} onChange={v => setC({ password: v })} autoComplete="new-password" /></Field>;
+    const wide = f === 'url' || f === 'subUrl';
+    return (
+        <Field label={label} className={wide ? 'sm:col-span-2' : ''}>
+            <Input value={conn[f]} onChange={v => setC({ [f]: v })} autoCapitalize="none" autoComplete="off" spellCheck={false}
+                placeholder={f === 'host' ? '192.168.0.50' : f === 'url' ? 'rtsp://usuario:senha@192.168.0.50:554/...' : undefined} className={wide ? 'font-mono text-[13px]' : ''} />
+        </Field>
+    );
+}
+
+function TestBox({ label, r }: { label: string, r: StreamTestResult }) {
+    return (
+        <div className="panel overflow-hidden bg-surface-alt">
+            {r.snapshot ? <img src={r.snapshot} alt="" className="aspect-video w-full bg-stage object-contain" /> : <div className="flex aspect-video w-full items-center justify-center bg-stage text-ink-faint">sem imagem</div>}
+            <div className="p-2 text-[13px]">
+                <div className={`flex items-center gap-1 font-semibold ${r.ok ? 'text-ok' : 'text-danger'}`}>{r.ok ? <MdCheckCircle /> : <MdError />} {label}: {r.ok ? 'funcionando' : 'falhou'}</div>
+                {r.error && <div className="mt-0.5 text-ink-muted">{r.error}</div>}
+                {r.codecs.length > 0 && <div className="mt-0.5 text-[12px] text-ink-faint">{r.codecs.join(' · ')}</div>}
+            </div>
+        </div>
+    );
+}
+
+function ScanModal({ open, onClose, onPick }: { open: boolean, onClose: () => void, onPick: (d: DiscoveredDevice) => void }) {
+    const [busy, setBusy] = useState(false);
+    const [res, setRes] = useState<{ devices: DiscoveredDevice[], subnets: string[] } | null>(null);
+    const scan = async () => {
+        setBusy(true);
+        setRes(null);
+        const r = await API.discover.scan();
+        setBusy(false);
+        if (r.success) setRes(r.data);
+    };
+    useEffect(() => { if (open && !res && !busy) void scan(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    const KIND: Record<string, string> = { onvif: 'ONVIF', dvrip: 'XMeye', rtsp: 'RTSP' };
+    return (
+        <Modal open={open} onClose={onClose} title="Procurar câmeras na rede" wide
+            footer={<button className="btn" onClick={() => void scan()} disabled={busy}>{busy ? 'Procurando...' : 'Procurar de novo'}</button>}>
+            {busy && <Spinner label="Procurando câmeras (leva uns 15 segundos)..." />}
+            {res && (
+                <>
+                    {!res.devices.length
+                        ? <Notice kind="warn">Nenhuma câmera encontrada{res.subnets.length ? ` em ${res.subnets.map(s => `${s}.x`).join(', ')}` : ''}. Confira se a câmera está ligada e na mesma rede, ou preencha o IP à mão.</Notice>
+                        : (
+                            <ul className="divide-y divide-line">
+                                {res.devices.map(d => (
+                                    <li key={d.host} className="flex items-center justify-between gap-2 py-2">
+                                        <div className="min-w-0">
+                                            <div className="font-mono font-medium">{d.host}</div>
+                                            <div className="flex flex-wrap gap-1 pt-0.5">
+                                                {d.kinds.map(k => <span key={k} className="chip">{KIND[k]}</span>)}
+                                                {d.name && <span className="chip max-w-[16rem] truncate">{d.name}</span>}
+                                                {d.knownCameraId && <span className="chip bg-ok-soft text-ok">já cadastrada</span>}
+                                            </div>
+                                        </div>
+                                        <button className="btn btn-xs shrink-0" onClick={() => onPick(d)}>Usar</button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    {res.subnets.length > 0 && <p className="mt-2 text-[12px] text-ink-faint">Redes procuradas: {res.subnets.map(s => `${s}.0/24`).join(', ')}. Outra rede? Defina NVR_DISCOVERY_SUBNETS no .env.</p>}
+                </>
+            )}
+        </Modal>
+    );
+}

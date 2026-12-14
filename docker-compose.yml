@@ -1,0 +1,93 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Free NVR - containers. Subir/atualizar: `docker compose up -d --build` (ou `npm run up`)
+#
+#   init     : migrations do banco + go2rtc.yaml (roda e sai, antes de todos)
+#   go2rtc   : motor de vídeo (imagem oficial): conecta nas câmeras, entrega o ao vivo e repassa o vídeo ao recorder.
+#              API/RTSP só em 127.0.0.1; o WebRTC (GO2RTC_WEBRTC_PORT, padrão 8555) é a única porta dele aberta na rede.
+#   recorder : grava (ffmpeg), detecta movimento, limpa as gravações antigas e faz o backup automático da configuração
+#   web      : o sistema no navegador (PORT, padrão 3080): telas, API e o ao vivo (com login)
+#
+# ⚠️ `network_mode: host`: o go2rtc precisa enxergar as câmeras da rede da casa (e o WebRTC, os aparelhos) sem NAT,
+#    e os serviços conversam por 127.0.0.1. Por isso as portas se mudam no .env, não aqui.
+# ⚠️ O .env é OPCIONAL (sem ele, tudo sobe com os padrões do .env.sample).
+# Câmera USB / aceleração de hardware: descomente os `devices` (go2rtc e/ou recorder) e veja o README.
+# ─────────────────────────────────────────────────────────────────────────────
+name: free-nvr
+
+x-app: &app
+  env_file:
+    - path: .env
+      required: false
+  environment: &env
+    # dentro dos containers as pastas são sempre estas (no .env ficam os caminhos da MÁQUINA)
+    NVR_DATA_DIR: /data
+    NVR_RECORDINGS_DIR: /recordings
+    NVR_BACKUPS_DIR: /backups
+    TZ: ${TZ:-America/Sao_Paulo}
+  network_mode: host
+  volumes:
+    - ${NVR_DATA_DIR:-./data}:/data
+    - ${NVR_RECORDINGS_DIR:-./data/recordings}:/recordings
+    - ${NVR_BACKUPS_DIR:-./data/backups}:/backups
+
+services:
+  init:
+    <<: *app
+    build: { context: ., target: app }
+    image: free-nvr-app
+    command: ["sh", "-c", "cd /app/packages/db && ../../node_modules/.bin/prisma migrate deploy && cd /app/apps/recorder && node --import tsx src/init.ts"]
+    restart: "no"
+
+  go2rtc:
+    image: alexxit/go2rtc:${GO2RTC_VERSION:-1.10.0}
+    network_mode: host
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+    volumes:
+      - ${NVR_DATA_DIR:-./data}/go2rtc:/config
+    # o primeiro arquivo é o gerado pelo Free NVR (e é nele que o go2rtc grava o que muda pela API);
+    # o custom.yaml é do usuário e vem por cima
+    command: ["go2rtc", "-config", "/config/go2rtc.yaml", "-config", "/config/custom.yaml"]
+    # devices:
+    #   - /dev/video0:/dev/video0   # câmera USB
+    #   - /dev/dri:/dev/dri         # aceleração de hardware (Intel/AMD)
+    depends_on:
+      init: { condition: service_completed_successfully }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:${GO2RTC_API_PORT:-1984}/api"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  recorder:
+    <<: *app
+    build: { context: ., target: app }
+    image: free-nvr-app
+    init: true
+    # devices:
+    #   - /dev/dri:/dev/dri   # conversão para H.264 por hardware (NVR_FFMPEG_* e NVR_GROUPS no .env)
+    depends_on:
+      init: { condition: service_completed_successfully }
+      go2rtc: { condition: service_started }
+    restart: unless-stopped
+    # tempo para fechar os arquivos que estão sendo gravados (senão o último minuto de cada câmera se perde)
+    stop_grace_period: 20s
+
+  web:
+    <<: *app
+    build: { context: ., target: web }
+    image: free-nvr-web
+    init: true
+    depends_on:
+      init: { condition: service_completed_successfully }
+    restart: unless-stopped
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch(`http://127.0.0.1:$${process.env.PORT || 3080}/api/health`).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

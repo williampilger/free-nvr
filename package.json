@@ -1,0 +1,46 @@
+{
+  "name": "free-nvr",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/web",
+    "dev:recorder": "npm run dev --workspace=apps/recorder",
+    "dev:go2rtc": "node scripts/dev-go2rtc.mjs",
+    "build": "npm run db:generate && npm run build --workspace=apps/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "eslint apps packages",
+    "db:generate": "npm run generate --workspace=packages/db",
+    "db:migrate": "npm run migrate --workspace=packages/db",
+    "db:migrate:deploy": "npm run migrate:deploy --workspace=packages/db",
+    "db:studio": "npm run studio --workspace=packages/db",
+    "user:list": "npm run list --workspace=packages/db --",
+    "user:reset": "npm run reset --workspace=packages/db --",
+    "up": "docker compose up -d --build",
+    "update": "git pull && docker compose up -d --build",
+    "logs": "docker compose logs -f --tail=200",
+    "deploy:sony": "docker compose up -d --build",
+    "redeploy:sony": "git pull && docker compose up -d --build",
+    "logs:sony": "docker compose logs -f --tail=200",
+    "nvr:user": "f() { s=$1; shift; docker compose run --rm --no-deps init sh -c \"cd /app/packages/db && ../../node_modules/.bin/tsx scripts/$s $*\"; }; f"
+  },
+  "devDependencies": {
+    "@next/eslint-plugin-next": "^16.4.6",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^16.5.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.71.2"
+  },
+  "overrides": {
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
