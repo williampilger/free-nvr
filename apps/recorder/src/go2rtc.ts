@@ -49,7 +49,9 @@ export function buildYaml(cams: StreamSpec[]): string {
         '  level: info',
     ];
     const streams = desiredStreams(cams);
-    lines.push(streams.size ? 'streams:' : 'streams: {}');
+    // sem câmeras, sem a seção: o go2rtc grava neste arquivo o que chega pela API (PUT /api/streams), e o editor de
+    // YAML dele não sabe acrescentar itens num `streams: {}` (o "Testar conexão" falhava com o sistema vazio)
+    if (streams.size) lines.push('streams:');
     for (const [name, src] of streams) lines.push(`  ${name}: ${q(src)}`);
     return `${lines.join('\n')}\n`;
 }
