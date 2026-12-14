@@ -16,6 +16,7 @@
  */
 import { useEffect, useState } from 'react';
 import { Modal } from '@/components/ui';
+import { withBase } from '@/lib/basePath';
 
 /** Tamanho fixo da "telinha" simulada (é uma ilustração: as coordenadas abaixo foram calculadas sobre estes valores) */
 const TELA_W = 184;
@@ -29,7 +30,7 @@ const PASSOS = [
     { duracaoMs: 1800, legenda: 'Pronto! O app fica na tela inicial' },
 ] as const;
 
-const ICONE = '/icons/icon-192.png';
+const ICONE = withBase('/icons/icon-192.png');
 
 export function IosInstallGuideModal({ onClose }: { onClose: () => void }) {
     const [passo, setPasso] = useState(0);

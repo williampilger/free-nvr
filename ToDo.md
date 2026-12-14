@@ -2,8 +2,8 @@
 
 ## Deploy
 - [ ] Primeiro deploy no sony (porta 26010), seguindo [docs/deploy.md](docs/deploy.md)
-  - [ ] decidir o domínio (sem `_`: `pa2-cameras.pilger.dev.br`?)
-  - [ ] `.env`: `PORT=26010`, `NVR_BIND=127.0.0.1`, pastas de gravação e backup
+  - [x] endereço: `intranet.pilger.dev.br/cameras` (`NVR_BASE_PATH`), e `sony:26010` na LAN/Tailscale
+  - [ ] `.env`: `PORT=26010`, `NVR_BASE_PATH=/cameras`, `NVR_BIND=0.0.0.0`, pastas de gravação e backup
   - [ ] nginx (WebSocket, sem buffer, timeout longo) + `cloudflared tunnel route dns pilgerdev <domínio>`
   - [ ] backup da configuração numa pasta que vá para outro disco (fora do `backup.sh`)
 - [ ] Testar com câmeras de verdade: Intelbras/Dahua, XMeye, Tapo, uma ONVIF genérica, uma H.265

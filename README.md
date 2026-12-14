@@ -43,7 +43,7 @@ Abra `http://<ip-da-máquina>:3080` e faça o **primeiro acesso** (cria o admini
 
 O jeito mais simples e seguro é uma **VPN** (ex.: [Tailscale](https://tailscale.com/)): o celular acessa como se estivesse em casa, com WebRTC.
 
-Também dá para publicar num domínio com HTTPS (proxy reverso: nginx, Caddy, Cloudflare Tunnel...). O proxy precisa repassar **WebSocket** (o ao vivo usa `/live/api/ws`). Coloque `NVR_BIND=127.0.0.1` no `.env` se só o proxy for acessar. Exemplo completo em [docs/deploy.md](docs/deploy.md).
+Também dá para publicar num domínio com HTTPS (proxy reverso: nginx, Caddy, Cloudflare Tunnel...). O proxy precisa repassar **WebSocket** (o ao vivo usa `/live/api/ws`). Coloque `NVR_BIND=127.0.0.1` no `.env` se só o proxy for acessar. Para dividir o domínio com outros apps, `NVR_BASE_PATH=/cameras` põe o sistema em `https://seu.dominio/cameras` (e o `http://ip:porta` continua funcionando). Exemplos em [docs/deploy.md](docs/deploy.md).
 
 ### Instalar como app (PWA)
 

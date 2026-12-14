@@ -6,6 +6,8 @@
  *  - `output: 'standalone'`: a imagem Docker leva só o necessário. Na frente dele fica o gateway.mjs (ao vivo).
  *  - Header `X-NVR-App` em toda resposta: o front reconhece o que veio mesmo do servidor (a página de erro de um
  *    túnel/proxy no caminho não tem o header e conta como "servidor fora do ar")
+ *  - NVR_BASE_PATH (opcional, ex. `/cameras`): o sistema num caminho do domínio (proxy com vários apps). É lido no BUILD
+ *    (o Next embute o caminho nas páginas): mudou, `docker compose up -d --build`. O gateway.mjs lê o mesmo valor do build.
  *  - Sem HSTS: cada casa acessa como quiser (IP da rede local em http, domínio com https...). Quem publica com
  *    HTTPS liga o HSTS no proxy (Cloudflare, nginx).
  */
@@ -16,6 +18,15 @@ import path from 'node:path';
 const repoRoot = path.resolve(process.cwd(), '../..');
 loadEnvConfig(repoRoot); // o .env fica na raiz do monorepo (no container, as variáveis vêm do docker-compose)
 
+/** "/cameras", "cameras/" -> "/cameras"; vazio -> "" (raiz) */
+function normalizeBasePath(v: string | undefined): string {
+    const p = (v ?? '').trim().replace(/^\/+|\/+$/g, '');
+    if (!p) return '';
+    if (!/^[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*$/.test(p)) throw new Error(`NVR_BASE_PATH inválido: "${v}" (use algo como /cameras)`);
+    return `/${p}`;
+}
+const basePath = normalizeBasePath(process.env.NVR_BASE_PATH);
+
 const SECURITY_HEADERS = [
     { key: 'X-Content-Type-Options', value: 'nosniff' },
     { key: 'Referrer-Policy', value: 'same-origin' },
@@ -25,6 +36,9 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
     output: 'standalone',
+    basePath,
+    // o mesmo valor para o código (front e back): lib/basePath.ts
+    env: { NEXT_PUBLIC_BASE_PATH: basePath },
     poweredByHeader: false,
     agentRules: false, // não gerar AGENTS.md automaticamente
     reactStrictMode: true,
@@ -39,7 +53,7 @@ const nextConfig: NextConfig = {
         return [
             // ⚠️ o `serverDown` (src/api) e o sw.js dependem deste header: não remover nem renomear
             { source: '/:path*', headers: [{ key: 'X-NVR-App', value: '1' }, ...SECURITY_HEADERS] },
-            { source: '/sw.js', headers: [{ key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' }, { key: 'Service-Worker-Allowed', value: '/' }] },
+            { source: '/sw.js', headers: [{ key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' }, { key: 'Service-Worker-Allowed', value: basePath || '/' }] },
         ];
     },
 };

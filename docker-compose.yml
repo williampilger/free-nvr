@@ -78,7 +78,8 @@ services:
 
   web:
     <<: *app
-    build: { context: ., target: web }
+    # NVR_BASE_PATH muda as páginas: mudou no .env, `docker compose up -d --build`
+    build: { context: ., target: web, args: { NVR_BASE_PATH: "${NVR_BASE_PATH:-}" } }
     image: free-nvr-web
     init: true
     depends_on:

@@ -37,11 +37,18 @@ COPY packages/db/package.json packages/db/
 COPY packages/shared/package.json packages/shared/
 RUN npm ci
 
-# ─── Build ──────────────────────────────────────────────────────────────────
-FROM deps AS build
+# ─── Código + Prisma Client (o `app` sai daqui: não depende do build do Next) ─
+FROM deps AS source
 COPY . .
+RUN npm run db:generate
+
+# ─── Build do Next (só para o `web`) ────────────────────────────────────────
+FROM source AS build
+# caminho no domínio (ex. /cameras): o Next embute nas páginas, por isso é do build (vem do .env pelo compose)
+ARG NVR_BASE_PATH=""
+ENV NVR_BASE_PATH=$NVR_BASE_PATH
 # o `next build` carrega o Prisma Client ao coletar as páginas: aponta o banco para uma pasta descartável
-RUN NVR_DATA_DIR=/tmp/build-data npm run build && rm -rf /tmp/build-data
+RUN NVR_DATA_DIR=/tmp/build-data npm run build --workspace=apps/web && rm -rf /tmp/build-data
 
 # ─── app: recorder / init / scripts (código-fonte + node_modules + ffmpeg) ──
 FROM base AS app
@@ -49,10 +56,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
-COPY --from=build /app/package.json /app/package-lock.json ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/packages ./packages
-COPY --from=build /app/apps/recorder ./apps/recorder
+COPY --from=source /app/package.json /app/package-lock.json ./
+COPY --from=source /app/node_modules ./node_modules
+COPY --from=source /app/packages ./packages
+COPY --from=source /app/apps/recorder ./apps/recorder
 WORKDIR /app/apps/recorder
 CMD ["node", "--import", "tsx", "src/index.ts"]
 

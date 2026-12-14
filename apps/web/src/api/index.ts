@@ -9,6 +9,7 @@
  * Vídeo (ao vivo e gravado) e fotos não passam por aqui: são URLs usadas direto no <video>/<img> (ver `urls`).
  */
 import { toast } from 'react-toastify';
+import { withBase } from '@/lib/basePath';
 import {
     cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
     type DiscoveredDevice, type EventInfo, type SegmentInfo, type Settings, type SettingsInfo, type SystemInfo, type UserInfo, type UserSaveData,
@@ -39,7 +40,7 @@ async function basicFetch<T = unknown>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' 
 
     for (let attempt = 0; ; attempt++) {
         try {
-            const res = await fetch(`/api/${endpoint}`, {
+            const res = await fetch(withBase(`/api/${endpoint}`), {
                 method,
                 credentials: 'same-origin',
                 headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
@@ -71,13 +72,13 @@ async function basicFetch<T = unknown>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' 
 
 export const urls = {
     /** WebSocket do ao vivo (go2rtc, pelo gateway) */
-    live: (stream: string) => `/live/api/ws?src=${encodeURIComponent(stream)}`,
-    snapshot: (cameraId: number, sub = false) => `/api/cameras/${cameraId}/snapshot${sub ? '?sub=1' : ''}`,
-    segment: (id: number) => `/api/segments/${id}/file`,
-    segmentDownload: (id: number) => `/api/segments/${id}/file?download=1`,
-    eventSnapshot: (id: number) => `/api/events/${id}/snapshot`,
-    backup: (name: string) => `/api/backups/${encodeURIComponent(name)}`,
-    exportConfig: () => '/api/backups/export',
+    live: (stream: string) => withBase(`/live/api/ws?src=${encodeURIComponent(stream)}`),
+    snapshot: (cameraId: number, sub = false) => withBase(`/api/cameras/${cameraId}/snapshot${sub ? '?sub=1' : ''}`),
+    segment: (id: number) => withBase(`/api/segments/${id}/file`),
+    segmentDownload: (id: number) => withBase(`/api/segments/${id}/file?download=1`),
+    eventSnapshot: (id: number) => withBase(`/api/events/${id}/snapshot`),
+    backup: (name: string) => withBase(`/api/backups/${encodeURIComponent(name)}`),
+    exportConfig: () => withBase('/api/backups/export'),
 };
 
 // ─── Endpoints ──────────────────────────────────────────────────────────────

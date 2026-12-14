@@ -4,6 +4,9 @@ Mudanças relevantes do Free NVR, da mais recente para a mais antiga. Formato in
 
 ## [Não lançado]
 
+### Num caminho do domínio
+- **`NVR_BASE_PATH`** (ex. `/cameras`): o sistema pode ficar num caminho do domínio (`https://intranet.exemplo.com/cameras`), dividindo o endereço com outros apps. O `http://ip:porta` continua funcionando e leva para o caminho. O app instalado (PWA) e o login ficam restritos ao caminho.
+
 ### Primeira versão (0.1.0)
 - **Instalação com um comando** (`docker compose up -d --build`) em qualquer Linux com Docker, x86-64 ou ARM64. Sem servidor de banco, sem conta em serviço externo. `.env` opcional.
 - **Primeiro acesso pelo navegador:** cria o administrador e dá nome ao sistema, ou restaura um backup.

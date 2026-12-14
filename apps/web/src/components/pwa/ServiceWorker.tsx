@@ -16,6 +16,7 @@
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import './installPrompt';
+import { BASE_PATH, withBase } from '@/lib/basePath';
 
 export default function ServiceWorker() {
     const [waiting, setWaiting] = useState<ServiceWorker | null>(null);
@@ -44,7 +45,7 @@ export default function ServiceWorker() {
             // aquece o cache das telas (o SW ignora se aqueceu há pouco)
             (r.active ?? navigator.serviceWorker.controller)?.postMessage('WARM');
         };
-        navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(onReg).catch(() => { /* sem SW: só perde o offline */ });
+        navigator.serviceWorker.register(withBase('/sw.js'), { scope: BASE_PATH || '/' }).then(onReg).catch(() => { /* sem SW: só perde o offline */ });
 
         // ⚠️ só recarrega quando uma versão ANTERIOR controlava a página (atualização aceita pelo usuário).
         //    Na 1ª instalação o clients.claim() também dispara controllerchange: recarregar ali derrubava o login.

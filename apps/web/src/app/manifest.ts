@@ -7,6 +7,7 @@
  */
 import type { MetadataRoute } from 'next';
 import { getSettings } from '@nvr/db';
+import { BASE_PATH, withBase } from '@/lib/basePath';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,9 +18,10 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
         name,
         short_name: name.length > 12 ? 'Câmeras' : name,
         description: 'Câmeras ao vivo, gravações e movimento.',
-        id: '/',
-        start_url: '/',
-        scope: '/',
+        // com NVR_BASE_PATH: "/cameras" (sem a barra no fim, que o Next redireciona; o escopo cobre /cameras e /cameras/...)
+        id: BASE_PATH || '/',
+        start_url: BASE_PATH || '/',
+        scope: BASE_PATH || '/',
         display: 'standalone',
         orientation: 'any',
         background_color: '#0e1014', // = --color-app
@@ -27,14 +29,14 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
         lang: 'pt-BR',
         categories: ['utilities', 'security'],
         icons: [
-            { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-            { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-            { src: '/icons/maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-            { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+            { src: withBase('/icons/icon-192.png'), sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: withBase('/icons/icon-512.png'), sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: withBase('/icons/maskable-192.png'), sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+            { src: withBase('/icons/maskable-512.png'), sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
         shortcuts: [
-            { name: 'Gravações', url: '/gravacoes' },
-            { name: 'Eventos', url: '/eventos' },
+            { name: 'Gravações', url: withBase('/gravacoes') },
+            { name: 'Eventos', url: withBase('/eventos') },
         ],
     };
 }

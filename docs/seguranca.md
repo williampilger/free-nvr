@@ -44,6 +44,7 @@ O Free NVR roda na casa de cada um e mostra câmeras de dentro de casa. O padrã
 ## Recomendações
 
 - Acesso de fora de casa por **VPN** (Tailscale, WireGuard). Se publicar num domínio, use HTTPS e, se possível, uma camada de acesso na frente (ex.: Cloudflare Access).
+- Com `NVR_BASE_PATH` (vários apps no mesmo domínio), todos são o mesmo site para o navegador: o cookie fica em `Path=/cameras`, mas isso não isola de uma falha em outro app do domínio. Junte só apps em que confia.
 - Coloque as câmeras numa rede/VLAN sem internet quando der: muitas "ligam para casa" do fabricante.
 - Mantenha atualizado: `git pull && docker compose up -d --build`.
 

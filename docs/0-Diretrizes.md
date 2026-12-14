@@ -59,6 +59,7 @@ Segue o padrão dos sistemas do autor (base: **webcast** / **afiliados**): stack
 ## Web (Next)
 
 - Telas em `src/views/<Nome>/index.tsx`; `src/app/**/page.tsx` só importa a view.
+- **`NVR_BASE_PATH`**: `<Link>`, `router` e `redirect()` já colocam o caminho. URL crua (fetch, `src` de imagem/vídeo, download, WebSocket, service worker, manifesto) passa por `withBase()` (`src/lib/basePath.ts`); `urls` do `src/api` já faz isso.
 - Chamadas à API só por `src/api/index.ts` (`basicFetch` nunca lança: `{ success, data | msg }`).
 - Cores só pelos tokens do `globals.css`. Ícones `react-icons/md`. Avisos `react-toastify`.
 - Mobile primeiro: tudo precisa funcionar no celular (barra de abas embaixo) e no computador.

@@ -24,6 +24,7 @@ import { ZodError } from 'zod';
 import { dbReady, prisma, Prisma } from '@nvr/db';
 import type { Role } from '@nvr/shared';
 import ENV from './environmentConstants';
+import { BASE_PATH } from './basePath';
 import { AuthError, ForbiddenError, GenericError } from './errors';
 import { sha256 } from './hash';
 import { json } from './http';
@@ -74,11 +75,11 @@ export async function createSession(userId: number, deviceName: string, req: Nex
 }
 
 export function setSessionCookie(req: NextRequest, res: NextResponse, s: { token: string, expiresAt: Date }) {
-    res.cookies.set(SESSION_COOKIE, s.token, { httpOnly: true, secure: isHttps(req), sameSite: 'lax', path: '/', expires: s.expiresAt });
+    res.cookies.set(SESSION_COOKIE, s.token, { httpOnly: true, secure: isHttps(req), sameSite: 'lax', path: BASE_PATH || '/', expires: s.expiresAt });
 }
 
 export function clearSessionCookie(req: NextRequest, res: NextResponse) {
-    res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, secure: isHttps(req), sameSite: 'lax', path: '/', maxAge: 0 });
+    res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, secure: isHttps(req), sameSite: 'lax', path: BASE_PATH || '/', maxAge: 0 });
 }
 
 export async function revokeSession(token: string) {

@@ -50,27 +50,56 @@ Caddy: `cameras.exemplo.com { reverse_proxy 127.0.0.1:3080 }` (já faz tudo isso
 
 ⚠️ **Túneis (Cloudflare Tunnel e afins) não passam WebRTC** (UDP): de fora, o ao vivo vai por MSE (WebSocket), com um pouco mais de atraso. Na rede de casa ou pela VPN, WebRTC normal. Confira também os termos do serviço de túnel/CDN para tráfego de vídeo.
 
+## Num caminho do domínio (vários apps no mesmo endereço)
+
+Com `NVR_BASE_PATH=/cameras` no `.env` o sistema fica em `https://intranet.exemplo.com/cameras`, e continua respondendo
+no `http://ip:porta` (que leva para `/cameras`). É usado no **build**: mudou, `docker compose up -d --build`.
+
+nginx (o gateway espera o caminho inteiro: `proxy_pass` **sem** caminho no fim):
+
+```nginx
+location ~ ^/cameras(/|$) {
+  proxy_pass http://127.0.0.1:3080;
+  # ... os mesmos proxy_set_header / timeouts do exemplo acima
+}
+```
+
+⚠️ Apps no mesmo domínio são o **mesmo site** para o navegador: o cookie do Free NVR fica em `Path=/cameras`, mas uma
+falha de segurança em outro app do mesmo domínio consegue usar o login daqui. Junte só apps em que você confia (os seus).
+
 ## Servidor do autor (sony)
 
-Infra em `infrastructure/sony` (nginx + Cloudflare Tunnel `pilgerdev`). Porta **26010**.
+Infra em `infrastructure/sony` (nginx + Cloudflare Tunnel `pilgerdev`). Endereço **`https://intranet.pilger.dev.br/cameras`**
+(o `intranet.` reúne os apps particulares, cada um no seu caminho), porta **26010**, também em `http://sony:26010` na
+LAN/Tailscale (com WebRTC).
 
 1. Clonar e configurar:
    ```bash
    cd ~/github/williampilger && git clone git@github.com:williampilger/free-nvr.git && cd free-nvr
-   cp .env.sample .env
+   cp .env.sample .env && nano .env
    ```
-   No `.env`: `PORT=26010`, `NVR_BIND=127.0.0.1`, `NVR_RECORDINGS_DIR=<disco grande>`, `NVR_BACKUPS_DIR=<pasta fora do repo>`, `PUID`/`PGID` (`id -u` / `id -g`), `GOOGLE_CHAT_WEBHOOK` se quiser avisos.
-2. Subir: `npm run deploy:sony` (= `docker compose up -d --build`). Conferir: `docker compose ps` e `curl -s 127.0.0.1:26010/api/health`.
-3. **Primeiro acesso logo em seguida**, pela LAN (`ssh -L 26010:127.0.0.1:26010 sony` e `http://localhost:26010`) antes de abrir o domínio.
-4. nginx (`/etc/nginx/sites-available/pilgerdev`), no padrão dos outros blocos:
+   No `.env`: `PORT=26010`, `NVR_BASE_PATH=/cameras`, `NVR_BIND=0.0.0.0` (IP:porta na LAN/Tailscale; `127.0.0.1` = só pelo
+   domínio), `NVR_RECORDINGS_DIR=<disco com espaço>`, `NVR_BACKUPS_DIR=<pasta fora do repo>`, `PUID`/`PGID` (`id -u` / `id -g`),
+   `GOOGLE_CHAT_WEBHOOK` se quiser avisos.
+2. Subir: `npm run deploy:sony` (= `docker compose up -d --build`; o primeiro build demora). Conferir: `docker compose ps`
+   (web e go2rtc `healthy`) e `curl -sL 127.0.0.1:26010/api/health`.
+3. **Primeiro acesso logo em seguida**: `http://sony:26010` (LAN/Tailscale).
+4. nginx (`/etc/nginx/sites-available/pilgerdev`): o `map` uma vez no arquivo e o `server` do `intranet`:
    ```nginx
+   map $http_upgrade $connection_upgrade {
+     default upgrade;
+     ''      close;
+   }
    server {
      listen 80;
-     server_name pa2-cameras.pilger.dev.br;
-     client_max_body_size 10M;             # restaurar backup
+     server_name intranet.pilger.dev.br;
+     client_max_body_size 10M;                   # restaurar backup (JSON)
 
-     location / {
-       proxy_pass http://127.0.0.1:26010;   # free-nvr (Docker, network_mode: host): gateway -> Next / go2rtc
+     location = / { return 404; }                # (um dia: índice dos apps particulares)
+
+     # free-nvr: gateway (Docker, network_mode: host) -> Next / go2rtc. Caminho inteiro, sem barra no proxy_pass.
+     location ~ ^/cameras(/|$) {
+       proxy_pass http://127.0.0.1:26010;
        proxy_http_version 1.1;
        proxy_set_header Upgrade $http_upgrade;   # ao vivo: WebSocket
        proxy_set_header Connection $connection_upgrade;
@@ -84,11 +113,11 @@ Infra em `infrastructure/sony` (nginx + Cloudflare Tunnel `pilgerdev`). Porta **
      }
    }
    ```
-   (o `map $http_upgrade $connection_upgrade` precisa existir uma vez no `http {}`; se não houver, acrescente o do exemplo acima no topo do arquivo). `sudo nginx -t && sudo systemctl reload nginx`.
-5. DNS: `cloudflared tunnel route dns pilgerdev pa2-cameras.pilger.dev.br`.
+   `sudo nginx -t && sudo systemctl reload nginx`.
+5. DNS: `cloudflared tunnel route dns pilgerdev intranet.pilger.dev.br`.
 6. Atualizar depois: `npm run redeploy:sony`.
 
-> ⚠️ **Nome com `_`** (ex.: `pa2_cameras`): sublinhado não é válido em nome de host (RFC 952/1123). Certificados novos não podem ser emitidos para ele, e navegadores, proxies e o próprio Cloudflare tratam de jeitos diferentes. Use hífen (`pa2-cameras`).
+Próximo app particular: outro `location ~ ^/<nome>(/|$)` no mesmo `server` (com o app configurado para viver nesse caminho).
 
 ### Backup no sony
 

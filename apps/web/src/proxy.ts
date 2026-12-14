@@ -52,5 +52,13 @@ export const config = {
                 { type: 'header', key: 'purpose', value: 'prefetch' },
             ],
         },
+        {
+            // a tela inicial: com NVR_BASE_PATH ela é "/cameras" (sem barra), que o padrão acima não pega
+            source: '/',
+            missing: [
+                { type: 'header', key: 'next-router-prefetch' },
+                { type: 'header', key: 'purpose', value: 'prefetch' },
+            ],
+        },
     ],
 };

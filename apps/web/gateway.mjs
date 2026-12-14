@@ -9,6 +9,8 @@
  *  - /live/api/*  -> go2rtc, só para quem está logado E pode ver aquela câmera (pergunta ao Next em
  *                    /api/live/authorize; a resposta fica 20 s em cache). Só os caminhos de assistir são liberados.
  *  - resto        -> Next (que roda neste mesmo container em 127.0.0.1:NVR_INTERNAL_PORT)
+ * Com NVR_BASE_PATH (ex. /cameras) tudo isso fica dentro do caminho, e o que chega fora dele (ex. http://ip:porta/)
+ * é redirecionado para dentro: o mesmo sistema atende pelo domínio com caminho e pelo IP:porta.
  * O Next é iniciado por este processo (produção: server.js do standalone; dev: `next dev`). Se ele cair, o gateway
  * sai também, e o Docker reinicia o container.
  *
@@ -16,6 +18,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -26,6 +29,22 @@ const PORT = int(process.env.PORT, 3080);
 const HOST = process.env.NVR_BIND || '0.0.0.0';
 const NEXT_PORT = int(process.env.NVR_INTERNAL_PORT, PORT + 1);
 const G2R_PORT = int(process.env.GO2RTC_API_PORT, 1984);
+const NEXT_SERVER = path.resolve(import.meta.dirname, process.env.NVR_NEXT_SERVER || 'apps/web/server.js');
+
+/** Caminho no domínio. Produção: o que foi usado no BUILD do Next (não pode divergir); dev: NVR_BASE_PATH. */
+function readBasePath() {
+    if (!DEV) {
+        try {
+            const f = path.join(path.dirname(NEXT_SERVER), '.next', 'required-server-files.json');
+            return JSON.parse(fs.readFileSync(f, 'utf8')).config?.basePath ?? '';
+        } catch { /* sem o arquivo: cai no .env */ }
+    }
+    const p = (process.env.NVR_BASE_PATH ?? '').trim().replace(/^\/+|\/+$/g, '');
+    return p ? `/${p}` : '';
+}
+const BASE = readBasePath();
+/** caminho dentro do sistema ("/cameras/live/x" -> "/live/x"), ou null se estiver fora dele */
+const inner = p => (!BASE ? p : p === BASE ? '/' : p.startsWith(`${BASE}/`) ? p.slice(BASE.length) : null);
 
 const log = (level, code, msg) => console.log(JSON.stringify({ level, time: Date.now(), app: 'nvr-gateway', code, msg }));
 
@@ -34,7 +53,7 @@ const log = (level, code, msg) => console.log(JSON.stringify({ level, time: Date
 const childEnv = { ...process.env, PORT: String(NEXT_PORT), HOSTNAME: '127.0.0.1' };
 const child = DEV
     ? spawn('next', ['dev', '-p', String(NEXT_PORT), '-H', '127.0.0.1'], { stdio: 'inherit', env: childEnv })
-    : spawn(process.execPath, [path.resolve(import.meta.dirname, process.env.NVR_NEXT_SERVER || 'apps/web/server.js')], { stdio: 'inherit', env: childEnv });
+    : spawn(process.execPath, [NEXT_SERVER], { stdio: 'inherit', env: childEnv });
 child.on('exit', code => {
     log(50, 261214160101, `o Next saiu (código ${code}): encerrando o gateway`);
     process.exit(code ?? 1);
@@ -70,7 +89,7 @@ async function authorize(req, src) {
     if (hit && hit.exp > Date.now()) return hit.ok;
     let ok = false;
     try {
-        const r = await fetch(`http://127.0.0.1:${NEXT_PORT}/api/live/authorize?src=${encodeURIComponent(src)}`, { headers: { cookie }, signal: AbortSignal.timeout(5000) });
+        const r = await fetch(`http://127.0.0.1:${NEXT_PORT}${BASE}/api/live/authorize?src=${encodeURIComponent(src)}`, { headers: { cookie }, signal: AbortSignal.timeout(5000) });
         ok = r.status === 204;
     } catch { ok = false; }
     if (authCache.size > 2000) authCache.clear();
@@ -79,10 +98,10 @@ async function authorize(req, src) {
 }
 
 /** confere o pedido de ao vivo. Retorna o caminho no go2rtc, ou o status do erro */
-async function checkLive(req) {
+async function checkLive(req, pathname) {
     const url = new URL(req.url ?? '/', 'http://x');
-    let need = LIVE_PATHS.get(url.pathname);
-    if (!need && url.pathname.startsWith('/live/api/hls/') && !url.pathname.includes('..')) need = 'session';
+    let need = LIVE_PATHS.get(pathname);
+    if (!need && pathname.startsWith('/live/api/hls/') && !pathname.includes('..')) need = 'session';
     if (!need) return { status: 404 };
     let src = '';
     if (need === 'src') {
@@ -91,7 +110,7 @@ async function checkLive(req) {
         src = all[0];
     }
     if (!(await authorize(req, src))) return { status: 401 };
-    return { target: url.pathname.slice('/live'.length) + url.search };
+    return { target: pathname.slice('/live'.length) + url.search };
 }
 
 // ─── Proxy ──────────────────────────────────────────────────────────────────
@@ -146,9 +165,23 @@ const deny = (res, status) => {
     res.end(status === 401 ? 'Entre no sistema para ver esta câmera.' : 'Não encontrado.');
 };
 
+/** caminho do pedido, sem a query */
+const pathOf = req => (req.url ?? '/').split('?')[0];
+
+/** fora do NVR_BASE_PATH: GET/HEAD vão para dentro dele (http://ip:porta/ -> /cameras); o resto, 404 */
+function outside(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return deny(res, 404);
+    const url = req.url ?? '/';
+    const target = url === '/' || url.startsWith('/?') ? `${BASE}${url.slice(1)}` : `${BASE}${url}`;
+    res.writeHead(302, { Location: target, 'Cache-Control': 'no-store', 'X-NVR-App': '1' });
+    res.end();
+}
+
 const server = http.createServer(async (req, res) => {
-    if ((req.url ?? '').startsWith('/live/')) {
-        const r = await checkLive(req);
+    const p = inner(pathOf(req));
+    if (p === null) return outside(req, res);
+    if (p.startsWith('/live/')) {
+        const r = await checkLive(req, p);
         if (r.target) proxyHttp(req, res, G2R_PORT, r.target);
         else deny(res, r.status);
         return;
@@ -157,8 +190,13 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on('upgrade', async (req, socket, head) => {
-    if ((req.url ?? '').startsWith('/live/')) {
-        const r = await checkLive(req);
+    const p = inner(pathOf(req));
+    if (p === null) {
+        socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n');
+        return;
+    }
+    if (p.startsWith('/live/')) {
+        const r = await checkLive(req, p);
         if (!r.target) {
             socket.end(`HTTP/1.1 ${r.status} ${r.status === 401 ? 'Unauthorized' : 'Not Found'}\r\nContent-Length: 0\r\n\r\n`);
             return;
@@ -173,4 +211,4 @@ server.on('upgrade', async (req, socket, head) => {
 server.requestTimeout = 0;
 server.headersTimeout = 30_000;
 server.keepAliveTimeout = 65_000;
-server.listen(PORT, HOST, () => log(30, 261214160102, `Free NVR em http://${HOST}:${PORT} (Next interno em 127.0.0.1:${NEXT_PORT}, go2rtc em 127.0.0.1:${G2R_PORT})${DEV ? ' [dev]' : ''}`));
+server.listen(PORT, HOST, () => log(30, 261214160102, `Free NVR em http://${HOST}:${PORT}${BASE} (Next interno em 127.0.0.1:${NEXT_PORT}, go2rtc em 127.0.0.1:${G2R_PORT})${DEV ? ' [dev]' : ''}`));

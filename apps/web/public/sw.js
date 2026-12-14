@@ -15,10 +15,17 @@
  * ⚠️ Sem skipWaiting automático: a página mostra "Nova versão disponível" e o usuário decide atualizar.
  * ⚠️ Mudou a LÓGICA deste arquivo ou a lista de telas? Incremente SW_VERSION.
  */
-const SW_VERSION = 'v1';
+const SW_VERSION = 'v2';
 const STATIC_CACHE = `nvr-static-${SW_VERSION}`;
 const PAGES_CACHE = `nvr-pages-${SW_VERSION}`;
 const APP_ROUTES = ['/', '/gravacoes', '/eventos', '/conta', '/entrar', '/config'];
+/** caminho do sistema no domínio (NVR_BASE_PATH): sai do escopo com que a página registrou ("/cameras" ou "/") */
+const BASE = new URL(self.registration.scope).pathname.replace(/\/+$/, '');
+/** "/gravacoes" -> "/cameras/gravacoes"; "/" -> "/cameras" (o Next serve a raiz do caminho sem a barra) */
+const at = p => (p === '/' ? BASE || '/' : BASE + p);
+/** caminho dentro do sistema ("/cameras/api/x" -> "/api/x"), ou null se for de outro app no mesmo domínio */
+const inner = pathname => (!BASE ? pathname : pathname === BASE ? '/' : pathname.startsWith(`${BASE}/`) ? pathname.slice(BASE.length) : null);
+const STATIC_RE = new RegExp(`${BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/_next/static/[^"'\\s)\\\\]+`, 'g');
 const MAX_STATIC = 300;
 
 let lastWarm = 0;
@@ -52,14 +59,14 @@ async function warm() {
     lastWarm = Date.now();
     const pages = await caches.open(PAGES_CACHE);
     const statics = await caches.open(STATIC_CACHE);
-    const assets = new Set(['/manifest.webmanifest', '/icon.svg', '/icons/icon-192.png']);
+    const assets = new Set(['/manifest.webmanifest', '/icon.svg', '/icons/icon-192.png'].map(at));
     for (const route of APP_ROUTES) {
         // sem cookie: o casco da tela é o mesmo para todos (a conta é carregada depois, pela API)
-        const res = await fetch(route, { credentials: 'omit', cache: 'no-store' });
+        const res = await fetch(at(route), { credentials: 'omit', cache: 'no-store' });
         if (!res.ok || !fromApp(res) || !(res.headers.get('content-type') || '').includes('text/html')) continue;
         const html = await res.clone().text();
-        await pages.put(route, res);
-        for (const m of html.matchAll(/\/_next\/static\/[^"'\s)\\]+/g)) assets.add(m[0]);
+        await pages.put(at(route), res);
+        for (const m of html.matchAll(STATIC_RE)) assets.add(m[0]);
     }
     await Promise.all([...assets].map(async a => {
         if (await statics.match(a)) return;
@@ -79,9 +86,11 @@ self.addEventListener('fetch', event => {
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
     if (url.origin !== self.location.origin) return;
-    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/live/')) return;
+    const p = inner(url.pathname);
+    if (p === null) return; // outro app no mesmo domínio
+    if (p.startsWith('/api/') || p.startsWith('/live/')) return;
 
-    if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/') || url.pathname === '/icon.svg' || url.pathname === '/apple-icon.png' || url.pathname === '/manifest.webmanifest') {
+    if (p.startsWith('/_next/static/') || p.startsWith('/icons/') || p === '/icon.svg' || p === '/apple-icon.png' || p === '/manifest.webmanifest') {
         event.respondWith(cacheFirst(req));
         return;
     }
