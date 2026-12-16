@@ -60,4 +60,11 @@ describe('modelos de câmera', () => {
         const keys = CAMERA_PRESETS.map(p => p.key);
         expect(new Set(keys).size).toBe(keys.length);
     });
+    it('Yoosee: RTSP por UDP via ffmpeg (o go2rtc nativo só fala TCP)', () => {
+        const yoosee = CAMERA_PRESETS.find(p => p.key === 'yoosee')!;
+        const s = yoosee.build({ preset: 'yoosee', host: ' 192.168.0.40 ', port: 554, password: 'a#b@c' });
+        expect(s.main).toBe('ffmpeg:rtsp://admin:a%23b%40c@192.168.0.40/onvif1#input=rtsp/udp');
+        expect(s.sub).toBe('ffmpeg:rtsp://admin:a%23b%40c@192.168.0.40/onvif2#input=rtsp/udp');
+        expect(redactUrl(s.main)).toBe('ffmpeg:rtsp://***@192.168.0.40/onvif1#input=rtsp/udp');
+    });
 });

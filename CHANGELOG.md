@@ -4,6 +4,9 @@ Mudanças relevantes do Free NVR, da mais recente para a mais antiga. Formato in
 
 ## [Não lançado]
 
+### Corrigido
+- **Yoosee não conectava:** essas câmeras só entregam o vídeo (RTSP) por UDP, e o go2rtc só lê RTSP por TCP. O modelo Yoosee agora puxa a câmera pelo ffmpeg, aceitando UDP, sem recodificar. Câmera Yoosee já cadastrada: abra, escolha o modelo Yoosee de novo e salve.
+
 ### Num caminho do domínio
 - **`NVR_BASE_PATH`** (ex. `/cameras`): o sistema pode ficar num caminho do domínio (`https://intranet.exemplo.com/cameras`), dividindo o endereço com outros apps. O `http://ip:porta` continua funcionando e leva para o caminho. O app instalado (PWA) e o login ficam restritos ao caminho.
 

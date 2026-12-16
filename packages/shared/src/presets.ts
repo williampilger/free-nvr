@@ -115,8 +115,14 @@ export const CAMERA_PRESETS: CameraPreset[] = [
     {
         key: 'yoosee', label: 'Yoosee', group: 'Marcas',
         fields: ['host', 'port', 'password'], defaults: { port: 554 },
-        hint: 'Usuário "admin"; a senha é a definida no app Yoosee para a câmera.',
-        build: v => ({ main: `rtsp://admin:${enc(v.password ?? '')}@${hostPort(v, 554)}/onvif1`, sub: `rtsp://admin:${enc(v.password ?? '')}@${hostPort(v, 554)}/onvif2` }),
+        hint: 'Usuário "admin"; a senha é a do RTSP/NVR, ativada no app Yoosee (Configurações > Segurança / Conexão NVR), não a da conta do app.',
+        // A Yoosee só entrega o RTSP por UDP e o cliente RTSP do go2rtc só fala TCP (a câmera responde "nonmatching
+        // transport" e o teste falha). Por isso o ffmpeg puxa a câmera (#input=rtsp/udp: tenta UDP, cai para TCP) e
+        // repassa ao go2rtc sem recodificar (sem #video, os codecs são copiados).
+        build: v => {
+            const base = `rtsp://admin:${enc(v.password ?? '')}@${hostPort(v, 554)}`;
+            return { main: `ffmpeg:${base}/onvif1#input=rtsp/udp`, sub: `ffmpeg:${base}/onvif2#input=rtsp/udp` };
+        },
     },
     {
         key: 'foscam', label: 'Foscam', group: 'Marcas',
