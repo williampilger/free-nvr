@@ -9,13 +9,19 @@
  * Os arquivos são de 1 minuto: no fim de um, o próximo entra sozinho (e se houver um buraco, pula para o próximo
  * trecho gravado). Velocidade, ±10 s e "evento anterior/próximo" para achar o que interessa rápido.
  * O horário tocando vai para a URL (?t=), então recarregar ou mandar o link abre no mesmo ponto.
+ *
+ * 2026.12.16 - Nunca uma tela preta muda:
+ *  - ao vivo: a imagem secundária (já conectada no servidor) aparece primeiro, com "Aguardando alta definição", e dá
+ *    lugar à principal quando ela começar a tocar (ou fica, com "Alta definição indisponível", se a principal falhar);
+ *  - gravação: horário sem gravação mostra "Sem gravação neste horário" (e a próxima), o arquivo carregando ou
+ *    esperando quadros mostra "Aguardando imagem", e arquivo que não toca diz o motivo (apagado, corrompido, formato
+ *    que o navegador não decodifica, só áudio). Os arquivos são cópia da câmera (sem recodificar): o aviso é na tela.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MdChevronLeft, MdChevronRight, MdDownload, MdFullscreen, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
-import { toast } from 'react-toastify';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { MdChevronLeft, MdChevronRight, MdDownload, MdFullscreen, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type SegmentInfo } from '@nvr/shared';
 import API, { urls } from '@/api';
-import LivePlayer, { toggleFullscreen } from '@/components/LivePlayer';
+import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
 import { Segmented } from '@/components/ui';
 
@@ -23,9 +29,30 @@ const RATES = [1, 2, 4, 8] as const;
 
 const dayOf = (key: string) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
 
-type Props = { cameraId: number, allowLive: boolean, initialTime?: number | null };
+type Props = {
+    cameraId: number;
+    allowLive: boolean;
+    initialTime?: number | null;
+    /** a câmera tem imagem secundária própria (mostrada enquanto a principal conecta) */
+    hasSub?: boolean;
+};
 
-export default function CameraView({ cameraId, allowLive, initialTime }: Props) {
+/** situação do <video> da gravação */
+type PlayState = 'loading' | 'waiting' | 'playing' | 'novideo' | 'error';
+/** horário sem gravação: onde parou e o próximo trecho (auto = chegou tocando, pula sozinho) */
+type Gap = { at: number, next: SegmentInfo | null, auto: boolean };
+
+/** gravações vizinhas com folga menor que isso tocam em sequência, sem aviso */
+const GAP_MS = 3000;
+
+const MEDIA_ERROR: Record<number, string> = {
+    1: 'A reprodução foi interrompida.',
+    2: 'A conexão caiu enquanto o trecho carregava.',
+    3: 'O arquivo está corrompido (a gravação foi interrompida no meio?).',
+    4: 'O navegador não consegue tocar este arquivo (formato não suportado, ex.: H.265).',
+};
+
+export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false }: Props) {
     const [dayKey, setDayKey] = useState(() => toDateKey(initialTime ?? Date.now()));
     const day = useMemo(() => dayOf(dayKey), [dayKey]);
     const isToday = dayKey === toDateKey(Date.now());
@@ -41,6 +68,11 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
     const video = useRef<HTMLVideoElement>(null);
     const liveVideo = useRef<HTMLVideoElement | null>(null);
     const pendingSeek = useRef<number | null>(initialTime ?? null);
+    const [gap, setGap] = useState<Gap | null>(null);
+    const [play, setPlay] = useState<PlayState>('loading');
+    const [playError, setPlayError] = useState<string | null>(null);
+    /** avisos de "carregando/aguardando" só depois de um instante (sem piscar a cada troca de arquivo) */
+    const [slow, setSlow] = useState(false);
 
     const segs = data.segments;
 
@@ -61,25 +93,23 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
     }, [load, isToday]);
 
     // ─── ir para um horário ─────────────────────────────────────────────────
+    const goLive = useCallback(() => { setLive(true); setCur(null); setGap(null); setPosition(null); }, []);
     const seek = useCallback((t: number) => {
-        if (allowLive && t >= Date.now() - 20_000) { setLive(true); setCur(null); setPosition(null); return; }
-        let idx = segs.findIndex(s => new Date(s.startAt).getTime() <= t && t < new Date(s.endAt).getTime());
-        let offset = idx >= 0 ? (t - new Date(segs[idx].startAt).getTime()) / 1000 : 0;
-        if (idx < 0) {
-            idx = segs.findIndex(s => new Date(s.startAt).getTime() > t);
-            offset = 0;
-            if (idx < 0) {
-                if (allowLive && isToday) { toast.info('Nada gravado depois desse horário: voltando ao vivo'); setLive(true); setCur(null); setPosition(null); }
-                else toast.info('Nada gravado depois desse horário');
-                return;
-            }
-            toast.info(`Sem gravação nesse horário: indo para ${formatTime(segs[idx].startAt)}`, { autoClose: 2000 });
-        }
+        if (allowLive && t >= Date.now() - 20_000) { goLive(); return; }
+        const idx = segs.findIndex(s => new Date(s.startAt).getTime() <= t && t < new Date(s.endAt).getTime());
         setLive(false);
+        setPosition(t);
+        if (idx < 0) {
+            // sem gravação aqui: diz isso na tela (com a próxima), em vez de pular sem avisar ou ficar preto
+            setCur(null);
+            setGap({ at: t, next: segs.find(s => new Date(s.startAt).getTime() > t) ?? null, auto: false });
+            return;
+        }
+        const offset = (t - new Date(segs[idx].startAt).getTime()) / 1000;
+        setGap(null);
         setPaused(false);
         setCur(c => ({ id: segs[idx].id, offset, n: (c?.n ?? 0) + 1 }));
-        setPosition(new Date(segs[idx].startAt).getTime() + offset * 1000);
-    }, [segs, allowLive, isToday]);
+    }, [segs, allowLive, goLive]);
 
     // ?t= da URL / do evento: espera os dados chegarem
     useEffect(() => {
@@ -98,7 +128,23 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
 
     const curIdx = cur ? segs.findIndex(s => s.id === cur.id) : -1;
     const seg = curIdx >= 0 ? segs[curIdx] : null;
-    const goIdx = (i: number) => setCur(c => ({ id: segs[i].id, offset: 0, n: (c?.n ?? 0) + 1 }));
+    const goIdx = (i: number) => { setGap(null); setCur(c => ({ id: segs[i].id, offset: 0, n: (c?.n ?? 0) + 1 })); };
+
+    // trocou de arquivo: começa como "carregando"
+    useEffect(() => { setPlay('loading'); setPlayError(null); }, [seg?.id]);
+    useEffect(() => {
+        setSlow(false);
+        if (play === 'playing') return;
+        const t = setTimeout(() => setSlow(true), 700);
+        return () => clearTimeout(t);
+    }, [play, seg?.id]);
+    // chegou tocando num buraco: mostra o aviso e segue para a próxima gravação
+    useEffect(() => {
+        if (!gap?.auto || !gap.next) return;
+        const next = gap.next;
+        const t = setTimeout(() => seek(new Date(next.startAt).getTime()), 2500);
+        return () => clearTimeout(t);
+    }, [gap, seek]);
 
     // pulo dentro do mesmo arquivo (o <video> não recarrega, então onLoadedMetadata não roda de novo)
     useEffect(() => {
@@ -111,6 +157,8 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
     const onLoaded = () => {
         const v = video.current;
         if (!v || !cur) return;
+        // tem só áudio, ou o vídeo está num formato que o navegador não decodifica (ele toca o som e a tela fica preta)
+        if (!v.videoWidth) setPlay('novideo');
         if (cur.offset > 0 && cur.offset < v.duration) v.currentTime = cur.offset;
         v.playbackRate = rate;
         if (!paused) void v.play().catch(() => setPaused(true));
@@ -120,16 +168,29 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
         if (v && seg) setPosition(new Date(seg.startAt).getTime() + v.currentTime * 1000);
     };
     const onEnded = async () => {
-        if (!cur) return;
-        if (curIdx >= 0 && curIdx + 1 < segs.length) { goIdx(curIdx + 1); return; }
-        if (allowLive && isToday) { setLive(true); setCur(null); setPosition(null); return; }
-        setPaused(true);
+        if (!cur || !seg) return;
+        const next = curIdx >= 0 ? segs[curIdx + 1] : undefined;
+        const end = new Date(seg.endAt).getTime();
+        if (next && new Date(next.startAt).getTime() - end <= GAP_MS) { goIdx(curIdx + 1); return; }
+        if (!next && allowLive && isToday) { goLive(); return; }
+        setCur(null);
+        setPosition(end);
+        setGap({ at: end, next: next ?? null, auto: true });
     };
-    const onError = () => {
-        if (!cur) return;
-        toast.warn('Não consegui abrir este trecho: indo para o próximo', { autoClose: 2000 });
-        if (curIdx >= 0 && curIdx + 1 < segs.length) goIdx(curIdx + 1);
+    const onError = async () => {
+        const v = video.current;
+        if (!cur || !seg) return;
+        let msg = MEDIA_ERROR[v?.error?.code ?? 0] ?? 'Não foi possível tocar este trecho.';
+        // 404 = o arquivo foi apagado (limpeza) depois que a linha do tempo carregou
+        try {
+            const r = await fetch(urls.segment(seg.id), { method: 'HEAD', cache: 'no-store' });
+            if (r.status === 404) msg = 'O arquivo deste trecho não existe mais (apagado pela limpeza?).';
+            else if (!r.ok) msg = `O servidor não entregou o arquivo (erro ${r.status}).`;
+        } catch { /* sem rede: fica a mensagem do navegador */ }
+        setPlay('error');
+        setPlayError(msg);
     };
+    const nextSeg = curIdx >= 0 ? segs[curIdx + 1] : undefined;
 
     useEffect(() => { if (video.current) video.current.playbackRate = rate; }, [rate]);
     useEffect(() => { if (video.current) video.current.muted = muted; }, [muted, cur]);
@@ -151,6 +212,7 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
         setDayKey(toDateKey(nd));
         setLive(false);
         setCur(null);
+        setGap(null);
         setPosition(null);
     };
 
@@ -171,12 +233,37 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
             {/* vídeo */}
             <div ref={box} className="relative aspect-video w-full overflow-hidden rounded-xl bg-stage md:max-h-[72vh]">
                 {live
-                    ? <LivePlayer stream={streamName(cameraId)} audio muted={muted} poster={urls.snapshot(cameraId)} className="h-full w-full" onVideo={v => { liveVideo.current = v; }} />
+                    ? <LiveDual cameraId={cameraId} hasSub={hasSub} muted={muted} onVideo={v => { liveVideo.current = v; }} />
                     : seg
                         ? <video key={seg.id} ref={video} src={urls.segment(seg.id)} className="h-full w-full object-contain" playsInline muted={muted}
-                            onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onEnded={() => void onEnded()} onError={onError}
+                            onLoadStart={() => setPlay('loading')} onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onEnded={() => void onEnded()} onError={() => void onError()}
+                            onWaiting={() => setPlay(p => (p === 'novideo' || p === 'error' ? p : 'waiting'))}
+                            onPlaying={() => setPlay(p => (p === 'novideo' ? p : 'playing'))}
                             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onClick={togglePlay} />
-                        : <div className="flex h-full items-center justify-center text-ink-muted">{loading ? 'Carregando...' : segs.length ? 'Toque na linha do tempo para assistir' : 'Nada gravado neste dia'}</div>}
+                        : !gap && <div className="flex h-full items-center justify-center text-ink-muted">{loading ? 'Carregando...' : segs.length ? 'Toque na linha do tempo para assistir' : 'Nada gravado neste dia'}</div>}
+                {!live && gap && (
+                    <Overlay title="Sem gravação neste horário" icon
+                        detail={gap.next
+                            ? (gap.auto ? `Pulando para a próxima gravação, às ${formatTime(gap.next.startAt)}...` : `A próxima gravação começa às ${formatTime(gap.next.startAt)}.`)
+                            : 'Não há gravação depois deste horário neste dia.'}>
+                        {gap.next && !gap.auto && <button className="btn btn-xs" onClick={() => seek(new Date(gap.next!.startAt).getTime())}>Ir para {formatTime(gap.next.startAt)}</button>}
+                        {allowLive && isToday && <button className="btn btn-live btn-xs" onClick={goLive}>Ao vivo</button>}
+                    </Overlay>
+                )}
+                {!live && seg && play === 'novideo' && (
+                    <Overlay title="Este trecho não tem imagem que o navegador consiga mostrar" icon
+                        detail="O arquivo tem só áudio, ou o vídeo está num formato que este navegador não decodifica (ex.: H.265). Para o segundo caso, ligue “Converter para H.264” na configuração da câmera.">
+                        {nextSeg && <button className="btn btn-xs" onClick={() => goIdx(curIdx + 1)}>Próximo trecho</button>}
+                    </Overlay>
+                )}
+                {!live && seg && play === 'error' && (
+                    <Overlay title="Não foi possível tocar este trecho" icon detail={playError ?? undefined}>
+                        {nextSeg && <button className="btn btn-xs" onClick={() => goIdx(curIdx + 1)}>Próximo trecho</button>}
+                    </Overlay>
+                )}
+                {!live && seg && slow && (play === 'loading' || play === 'waiting') && (
+                    <Overlay title={play === 'loading' ? 'Carregando o trecho...' : 'Aguardando imagem...'} />
+                )}
                 <div className="pointer-events-none absolute left-2 top-2 flex gap-1">
                     {live
                         ? <span className="chip bg-live text-ink-inverse"><span className="size-2 rounded-full bg-ink-inverse" /> AO VIVO</span>
@@ -200,14 +287,14 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
                 <button className="ctl" onClick={() => toggleFullscreen(box.current, live ? liveVideo.current : video.current)} title="Tela cheia"><MdFullscreen /></button>
                 {!live && seg && <a className="ctl" href={urls.segmentDownload(seg.id)} title="Baixar este trecho" download><MdDownload /></a>}
                 {!live && <Segmented value={rate} onChange={setRate} options={RATES.map(r => ({ value: r, label: `${r}x` }))} />}
-                {allowLive && isToday && !live && <button className="btn btn-live ml-auto" onClick={() => seek(Date.now())}><span className="size-2 rounded-full bg-ink-inverse" /> Ao vivo</button>}
+                {allowLive && isToday && !live && <button className="btn btn-live ml-auto" onClick={goLive}><span className="size-2 rounded-full bg-ink-inverse" /> Ao vivo</button>}
             </div>
 
             {/* dia + linha do tempo */}
             <div className="panel p-3">
                 <div className="mb-2 flex items-center gap-2">
                     <button className="btn btn-ghost btn-xs" onClick={() => shiftDay(-1)} aria-label="Dia anterior"><MdChevronLeft className="text-lg" /></button>
-                    <input type="date" className="inp w-auto" value={dayKey} max={toDateKey(Date.now())} onChange={e => { if (e.target.value) { setDayKey(e.target.value); setLive(false); setCur(null); setPosition(null); } }} />
+                    <input type="date" className="inp w-auto" value={dayKey} max={toDateKey(Date.now())} onChange={e => { if (e.target.value) { setDayKey(e.target.value); setLive(false); setCur(null); setGap(null); setPosition(null); } }} />
                     <button className="btn btn-ghost btn-xs" onClick={() => shiftDay(1)} disabled={isToday} aria-label="Próximo dia"><MdChevronRight className="text-lg" /></button>
                     <span className="ml-auto text-[12px] text-ink-muted">{data.events.length} movimento(s)</span>
                 </div>
@@ -226,6 +313,40 @@ export default function CameraView({ cameraId, allowLive, initialTime }: Props) 
                         </button>
                     ))}
                 </div>
+            )}
+        </div>
+    );
+}
+
+/** aviso sobre o vídeo (centralizado), com botões opcionais */
+function Overlay({ title, detail, icon, children }: { title: string, detail?: string, icon?: boolean, children?: ReactNode }) {
+    return (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+            <div className="pointer-events-auto max-w-md rounded-lg bg-overlay-strong px-4 py-3 text-center text-ink">
+                <div className="flex items-center justify-center gap-2 font-semibold">{icon && <MdVideocamOff className="shrink-0 text-lg" />} {title}</div>
+                {detail && <div className="mt-1 text-[13px] text-ink-muted">{detail}</div>}
+                {children && <div className="mt-2 flex flex-wrap justify-center gap-2">{children}</div>}
+            </div>
+        </div>
+    );
+}
+
+/**
+ * Ao vivo da tela da câmera: a imagem secundária (já conectada no servidor, aparece rápido) por baixo e a principal
+ * por cima, invisível até começar a tocar. Quando a principal toca, a secundária é desligada (menos dados).
+ */
+function LiveDual({ cameraId, hasSub, muted, onVideo }: { cameraId: number, hasSub: boolean, muted: boolean, onVideo: (v: HTMLVideoElement | null) => void }) {
+    const [hd, setHd] = useState<LiveState>('connecting');
+    const waitingHd = hasSub && hd !== 'playing';
+    return (
+        <div className="relative h-full w-full">
+            {waitingHd && <LivePlayer stream={streamName(cameraId, true)} poster={urls.snapshot(cameraId, true)} className="absolute inset-0 h-full w-full" />}
+            <LivePlayer stream={streamName(cameraId)} audio muted={muted} poster={hasSub ? undefined : urls.snapshot(cameraId)} quiet={hasSub}
+                className={`absolute inset-0 h-full w-full ${waitingHd ? 'opacity-0' : ''}`} onState={setHd} onVideo={onVideo} />
+            {waitingHd && (
+                <span className="chip pointer-events-none absolute bottom-2 right-2 bg-overlay-strong text-[11px] text-ink-muted">
+                    {hd === 'failed' ? 'Alta definição indisponível' : 'Aguardando alta definição'}
+                </span>
             )}
         </div>
     );

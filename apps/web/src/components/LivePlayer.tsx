@@ -10,7 +10,9 @@
  *  - MSE (vídeo pelo WebSocket): ~1 s de atraso, funciona em qualquer lugar (iPhone com iOS 17.1+).
  *  - HLS: o último recurso (iPhones antigos), alguns segundos de atraso.
  * e fica com o que conectar primeiro. Ele pausa sozinho quando a aba fica escondida (economiza dados no celular).
- * Enquanto o vídeo não começa, aparece a última foto da câmera.
+ * Enquanto o vídeo não começa, aparece a última foto da câmera (servida na hora: o recorder a mantém em disco).
+ * O vídeo só começa no próximo quadro-chave da câmera (o go2rtc não guarda o anterior): em câmeras com quadro-chave
+ * espaçado (Yoosee e outras baratas) isso leva segundos. Por isso a foto e, na tela da câmera, a imagem secundária.
  */
 import { useEffect, useRef, useState } from 'react';
 import { MdVideocamOff } from 'react-icons/md';
@@ -49,15 +51,24 @@ type Props = {
     cover?: boolean;
     className?: string;
     onVideo?: (v: HTMLVideoElement | null) => void;
+    /** situação do vídeo: conectando, tocando ou sem imagem (20 s esperando) */
+    onState?: (s: LiveState) => void;
+    /** sem o aviso "Conectando..." / "Sem imagem agora" (quem usa mostra o seu) */
+    quiet?: boolean;
 };
 
-export default function LivePlayer({ stream, audio = false, muted = true, poster, cover, className = '', onVideo }: Props) {
+export type LiveState = 'connecting' | 'playing' | 'failed';
+
+export default function LivePlayer({ stream, audio = false, muted = true, poster, cover, className = '', onVideo, onState, quiet }: Props) {
     const host = useRef<HTMLDivElement>(null);
     const el = useRef<(VideoRTC & HTMLElement) | null>(null);
     const [playing, setPlaying] = useState(false);
     const [failed, setFailed] = useState(false);
     const onVideoRef = useRef(onVideo);
     onVideoRef.current = onVideo;
+    const onStateRef = useRef(onState);
+    onStateRef.current = onState;
+    useEffect(() => { onStateRef.current?.(playing ? 'playing' : failed ? 'failed' : 'connecting'); }, [playing, failed]);
 
     useEffect(() => {
         let cancelled = false;
@@ -74,7 +85,8 @@ export default function LivePlayer({ stream, audio = false, muted = true, poster
             el.current = v;
             const video = v.video;
             const onPlaying = () => { setPlaying(true); setFailed(false); clearTimeout(stall); };
-            const onWaiting = () => { clearTimeout(stall); stall = setTimeout(() => setFailed(true), 20_000); };
+            // travou (ou nunca começou) por 20 s: "sem imagem" (e quem usa pode voltar à imagem secundária)
+            const onWaiting = () => { clearTimeout(stall); stall = setTimeout(() => { setFailed(true); setPlaying(false); }, 20_000); };
             video?.addEventListener('playing', onPlaying);
             video?.addEventListener('waiting', onWaiting);
             onWaiting();
@@ -98,7 +110,7 @@ export default function LivePlayer({ stream, audio = false, muted = true, poster
         <div className={`relative overflow-hidden bg-stage ${cover ? 'fit-cover' : ''} ${className}`}>
             {poster && !playing && <img src={poster} alt="" className={`absolute inset-0 h-full w-full ${cover ? 'object-cover' : 'object-contain'} opacity-70`} onError={e => { e.currentTarget.style.display = 'none'; }} />}
             <div ref={host} className="absolute inset-0" />
-            {!playing && (
+            {!playing && !quiet && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                     {failed
                         ? <span className="chip bg-overlay-strong text-ink"><MdVideocamOff /> Sem imagem agora</span>

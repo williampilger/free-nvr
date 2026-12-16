@@ -10,14 +10,19 @@
  *   Arquivos: <gravações>/<id>/<AAAA-MM-DD>/<HH-MM-SS>.mp4, em UTC (sem ambiguidade no horário de verão).
  * ÍNDICE: a cada poucos segundos, os arquivos já fechados entram na tabela segments (início pelo nome, duração pelo
  *   ffprobe). Arquivo que não abre (ffmpeg morto no meio) é apagado.
- * MOVIMENTO: outro ffmpeg lê a imagem secundária (ou a principal) reduzida e manda os quadros para o MotionDetector.
- *   Cada movimento vira um evento, com uma foto (go2rtc) em <gravações>/<id>/events/<evento>.jpg.
+ * OLHEIRO (2026.12.16): outro ffmpeg, SEMPRE ligado, lê a imagem secundária (ou a principal) e entrega:
+ *   - a foto mais recente (1 por segundo, ~640 px) em <gravações>/<id>/live.jpg, gravada de forma atômica. A web
+ *     mostra essa foto NA HORA ao abrir o app: o go2rtc não guarda o último quadro-chave, então quem chega agora
+ *     esperaria o próximo (segundos, em câmeras como a Yoosee);
+ *   - os quadros pequenos em cinza para o MotionDetector (só usados quando a detecção está ligada).
+ *   Ficar sempre ligado também mantém a conexão secundária com a câmera aberta: a grade do ao vivo não reconecta.
+ * MOVIMENTO: cada movimento vira um evento, com uma foto (go2rtc) em <gravações>/<id>/events/<evento>.jpg.
  *   No modo "events", os trechos sem movimento são apagados depois (retention.ts).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, recordingsDir } from '@nvr/db';
-import { streamName, type RecordMode, type Transcode } from '@nvr/shared';
+import { liveSnapshotRel, streamName, type RecordMode, type Transcode } from '@nvr/shared';
 import ENV, { go2rtcRtsp } from './env';
 import { fileDuration, lastLine, probe, Supervised } from './ffmpeg';
 import { snapshot } from './go2rtc';
@@ -51,12 +56,31 @@ export function segmentStart(rel: string): Date | null {
 }
 
 export const recordKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.recordMode, c.recordAudio, c.transcode]);
-export const motionKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub, c.recordMode, c.motionEnabled, c.motionSensitivity, c.postSeconds]);
+/** o olheiro só reinicia quando muda a fonte que ele lê */
+export const watcherKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub]);
+export const motionKey = (c: CamConfig) => JSON.stringify([c.recordMode, c.motionEnabled, c.motionSensitivity, c.postSeconds]);
 /** no modo "events" a detecção é obrigatória */
 export const needsMotion = (c: CamConfig) => c.motionEnabled || c.recordMode === 'events';
 
+export const LIVE_SNAPSHOT_WIDTH = 640;
+
+/**
+ * Argumentos do ffmpeg do olheiro: uma leitura da câmera, duas saídas
+ *  1. quadros pequenos em cinza para a detecção de movimento (stdout)
+ *  2. a foto mais recente, 1 por segundo, sobrescrita de forma atômica (o leitor nunca pega o arquivo pela metade)
+ */
+export function watcherArgs(input: string, motionFps: number, jpgPath: string): string[] {
+    return [
+        '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-rtsp_transport', 'tcp', '-timeout', '10000000', '-i', input,
+        '-map', '0:v:0', '-an', '-vf', `fps=${motionFps},scale=${MOTION_W}:${MOTION_H},format=gray,boxblur=1:1`, '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
+        '-map', '0:v:0', '-an', '-vf', `fps=1,scale=${LIVE_SNAPSHOT_WIDTH}:-2`, '-q:v', '5', '-f', 'image2', '-update', '1', '-atomic_writing', '1', jpgPath,
+    ];
+}
+
 export class CameraWorker {
     private rec: Supervised | null = null;
+    /** olheiro: foto ao vivo + quadros da detecção (sempre ligado) */
     private mot: Supervised | null = null;
     private detector: MotionDetector | null = null;
     private frameBuf: Buffer = Buffer.alloc(0);
@@ -71,7 +95,7 @@ export class CameraWorker {
     private indexed = new Set<string>();
     private indexing = false;
     private lastSegmentAt: Date | null = null;
-    private keys = { rec: '', mot: '' };
+    private keys = { rec: '', watch: '', mot: '' };
     status: CamStatus = { state: 'connecting', recording: false, motion: false, error: null, lastSegmentAt: null };
 
     constructor(public cfg: CamConfig) { }
@@ -94,6 +118,7 @@ export class CameraWorker {
     apply(cfg: CamConfig, first = false) {
         this.cfg = cfg;
         const rk = cfg.recordMode === 'off' ? '' : recordKey(cfg);
+        const wk = watcherKey(cfg);
         const mk = needsMotion(cfg) ? motionKey(cfg) : '';
         if (first || rk !== this.keys.rec) {
             this.keys.rec = rk;
@@ -101,13 +126,16 @@ export class CameraWorker {
             this.rec = rk ? this.makeRecorder() : null;
             this.rec?.start();
         }
-        if (first || mk !== this.keys.mot) {
+        if (first || mk !== this.keys.mot || wk !== this.keys.watch) {
             this.keys.mot = mk;
-            void this.mot?.stop();
             void this.endMotion(this.detector?.flush() ?? null);
             this.detector = mk ? new MotionDetector(cfg.motionSensitivity, cfg.postSeconds * 1000) : null;
-            this.mot = mk ? this.makeMotion() : null;
-            this.mot?.start();
+        }
+        if (first || wk !== this.keys.watch) {
+            this.keys.watch = wk;
+            void this.mot?.stop();
+            this.mot = this.makeWatcher();
+            this.mot.start();
         }
     }
 
@@ -247,22 +275,22 @@ export class CameraWorker {
 
     // ─── Movimento ──────────────────────────────────────────────────────────
 
-    private makeMotion() {
+    private makeWatcher() {
         // sem secundária, "_sub" é a principal repassada pelo próprio go2rtc (mesma conexão com a câmera)
         const input = go2rtcRtsp(streamName(this.id, true));
         return new Supervised({
             name: `mot${this.id}`,
-            args: async () => [
-                '-hide_banner', '-loglevel', 'error', '-nostdin', '-rtsp_transport', 'tcp', '-timeout', '10000000', '-i', input, '-an',
-                '-vf', `fps=${ENV.MOTION_FPS},scale=${MOTION_W}:${MOTION_H},format=gray,boxblur=1:1`, '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
-            ],
+            args: async () => {
+                fs.mkdirSync(this.dir, { recursive: true });
+                return watcherArgs(input, ENV.MOTION_FPS, path.join(recordingsDir(), liveSnapshotRel(this.id)));
+            },
             onStdout: chunk => this.onFrames(chunk),
             onStart: () => { this.motError = null; this.frameBuf = Buffer.alloc(0); },
             onError: msg => { this.motError = msg; },
             onExit: (code, tail) => {
                 if (code !== 0 && code !== 255) {
                     this.motError = lastLine(tail) || `ffmpeg saiu (código ${code})`;
-                    LogSystem.warn(261214120106, `movimento parou (código ${code}): ${tail}`, { cameraId: this.id });
+                    LogSystem.warn(261214120106, `leitura da imagem secundária parou (código ${code}): ${tail}`, { cameraId: this.id });
                 }
                 void this.endMotion(this.detector?.flush() ?? null);
             },
@@ -325,22 +353,26 @@ export class CameraWorker {
         this.checkGrowth();
         await this.indexSegments();
         const now = Date.now();
-        // movimento parou de chegar sem o ffmpeg cair (câmera travou): reinicia a leitura
+        // quadros pararam de chegar sem o ffmpeg cair (câmera travou): reinicia a leitura
         if (this.mot?.running && this.lastFrameAt && now - this.lastFrameAt > 30_000) {
-            LogSystem.warn(261214120110, 'detecção de movimento sem quadros há 30 s: reiniciando', { cameraId: this.id });
+            LogSystem.warn(261214120110, 'imagem secundária sem quadros há 30 s: reiniciando', { cameraId: this.id });
             this.lastFrameAt = 0;
             void this.mot.stop().then(() => this.mot?.start());
         }
         const recOk = !!this.rec?.running && now - this.lastGrowthAt < 30_000;
         const motOk = !!this.mot?.running && now - this.lastFrameAt < 15_000;
         const wantsRec = !!this.rec;
-        const wantsMot = !!this.mot;
+        // o olheiro roda sempre, mas só é "obrigatório" para a situação quando há detecção de movimento
+        const wantsMot = !!this.detector;
         const error = (wantsRec && !recOk ? this.recError : null) ?? (wantsMot && !motOk ? this.motError : null);
         let state: CamStatus['state'];
         if (!wantsRec && !wantsMot) state = 'idle';
         else if ((wantsRec ? recOk : true) && (wantsMot ? motOk : true)) state = 'online';
         else if (error) state = 'error';
         else state = 'connecting';
-        this.status = { state, recording: recOk, motion: this.status.motion, error: state === 'online' ? null : error, lastSegmentAt: this.lastSegmentAt };
+        // REC = o que está sendo gravado agora vai ficar guardado. No modo "events" o ffmpeg grava sem parar e a limpeza
+        // apaga depois o que não teve movimento: aí só é REC durante o movimento (o detector já inclui os segundos depois).
+        const kept = this.cfg.recordMode !== 'events' || this.status.motion;
+        this.status = { state, recording: recOk && kept, motion: this.status.motion, error: state === 'online' ? null : error, lastSegmentAt: this.lastSegmentAt };
     }
 }

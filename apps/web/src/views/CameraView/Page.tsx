@@ -39,7 +39,7 @@ export default function CameraPage({ id, initialTime }: { id: number, initialTim
                 {admin && <Link href={`/config/cameras/${cam.id}`} className="btn btn-ghost btn-xs ml-auto" title="Configurar"><MdSettings className="text-lg" /></Link>}
             </div>
             {cam.status.error && cam.status.state === 'error' && <div className="mb-2 rounded-lg bg-danger-soft px-3 py-2 text-[13px] text-danger">{cam.status.error}</div>}
-            <CameraView cameraId={cam.id} allowLive={cam.enabled} initialTime={initialTime} />
+            <CameraView cameraId={cam.id} allowLive={cam.enabled} initialTime={initialTime} hasSub={cam.hasSub} />
         </>
     );
 }

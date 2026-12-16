@@ -5,9 +5,13 @@ Mudanças relevantes do Free NVR, da mais recente para a mais antiga. Formato in
 ## [Não lançado]
 
 ### Novo
+- **Imagem na hora ao abrir:** o gravador mantém a foto mais recente de cada câmera (1 por segundo, da imagem secundária) e o app a mostra imediatamente, sem esperar o próximo quadro-chave da câmera. A imagem secundária também fica sempre conectada.
+- **Ao vivo da câmera:** a imagem secundária aparece primeiro, com a marca "Aguardando alta definição", e é trocada pela principal quando esta começa a tocar ("Alta definição indisponível" se ela falhar).
+- **Reprodução sem tela preta muda:** horário sem gravação mostra "Sem gravação neste horário" e a próxima gravação; arquivo carregando ou sem quadros mostra "Aguardando imagem"; arquivo que não toca diz o motivo (apagado, corrompido, formato que o navegador não decodifica, só áudio).
 - **Mostrar a senha:** todo campo de senha (câmera, login, primeiro acesso, conta, usuários) tem um botão de olho para conferir o que foi digitado.
 
 ### Corrigido
+- **REC aceso sem movimento** no modo "gravar só com movimento": agora o REC acende só durante o movimento e os segundos depois (o que realmente fica guardado).
 - **Câmeras que só falam RTSP por UDP (Yoosee e muitas genéricas) não conectavam:** o go2rtc só lê RTSP por TCP. Toda conexão RTSP, de qualquer marca ou endereço manual, agora tem a opção **Transporte do vídeo: TCP (padrão) ou UDP**. Com UDP, o vídeo é lido pelo ffmpeg, sem recodificar. O modelo Yoosee já vem em UDP.
 - **Testar conexão** tenta de novo por UDP quando o RTSP falha por TCP e, se funcionar, oferece **Usar UDP**.
 - Câmera Yoosee já cadastrada: abra, clique em **Voltar ao automático** e salve.

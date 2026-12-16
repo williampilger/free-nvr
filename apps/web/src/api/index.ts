@@ -73,7 +73,8 @@ async function basicFetch<T = unknown>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' 
 export const urls = {
     /** WebSocket do ao vivo (go2rtc, pelo gateway) */
     live: (stream: string) => withBase(`/live/api/ws?src=${encodeURIComponent(stream)}`),
-    snapshot: (cameraId: number, sub = false) => withBase(`/api/cameras/${cameraId}/snapshot${sub ? '?sub=1' : ''}`),
+    /** foto mais recente (na hora, ~640 px). `t` evita o cache do navegador ao atualizar */
+    snapshot: (cameraId: number, sub = false, t?: number) => withBase(`/api/cameras/${cameraId}/snapshot${sub ? '?sub=1' : ''}${t ? `${sub ? '&' : '?'}t=${t}` : ''}`),
     segment: (id: number) => withBase(`/api/segments/${id}/file`),
     segmentDownload: (id: number) => withBase(`/api/segments/${id}/file?download=1`),
     eventSnapshot: (id: number) => withBase(`/api/events/${id}/snapshot`),
