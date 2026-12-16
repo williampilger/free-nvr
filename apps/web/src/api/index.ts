@@ -12,7 +12,8 @@ import { toast } from 'react-toastify';
 import { withBase } from '@/lib/basePath';
 import {
     cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
-    type DiscoveredDevice, type EventInfo, type SegmentInfo, type Settings, type SettingsInfo, type SystemInfo, type UserInfo, type UserSaveData,
+    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
+    type SystemInfo, type UserInfo, type UserSaveData,
 } from '@nvr/shared';
 
 export type resultType<T> = { conex: boolean, reqStat: number, success: boolean, data: T, msg: string };
@@ -80,7 +81,13 @@ export const urls = {
     eventSnapshot: (id: number) => withBase(`/api/events/${id}/snapshot`),
     backup: (name: string) => withBase(`/api/backups/${encodeURIComponent(name)}`),
     exportConfig: () => withBase('/api/backups/export'),
+    /** arquivo de uma exportação pronta (MP4 ou ZIP) */
+    exportFile: (id: number) => withBase(`/api/exports/${id}/file`),
 };
+
+/** aviso entre componentes: uma exportação foi pedida (a bandeja de exportações recarrega e abre) */
+export const EXPORTS_CHANGED = 'nvr:exports';
+export const notifyExports = () => window.dispatchEvent(new Event(EXPORTS_CHANGED));
 
 // ─── Endpoints ──────────────────────────────────────────────────────────────
 
@@ -109,6 +116,17 @@ const API = {
         order: (ids: number[]) => basicFetch('PUT', 'cameras/order', { ids }),
         test: (sourceMain: string, sourceSub: string | null) => basicFetch<CameraTestResult>('POST', 'cameras/test', { sourceMain, sourceSub }),
         segments: (id: number, from: Date, to: Date, signal?: AbortSignal) => basicFetch<{ segments: SegmentInfo[], events: EventInfo[] }>('GET', `cameras/${id}/segments?from=${from.toISOString()}&to=${to.toISOString()}`, undefined, { signal }),
+        /** gravação manual: começar / parar (parar devolve a exportação do trecho) */
+        manual: (id: number, action: 'start' | 'stop') => basicFetch<ManualResult>('POST', `cameras/${id}/manual`, { action }),
+    },
+    exports: {
+        list: (opts?: FetchOptions) => basicFetch<{ exports: ExportInfo[] }>('GET', 'exports', undefined, opts),
+        create: (data: { cameraIds: number[], startAt: string, endAt: string }) => basicFetch<{ export: ExportInfo }>('POST', 'exports', data),
+        remove: (id: number) => basicFetch('DELETE', `exports/${id}`),
+    },
+    recordings: {
+        /** dias (a partir da meia-noite local `start`) com gravação de alguma das câmeras */
+        days: (cameraIds: number[], start: Date, days: number, signal?: AbortSignal) => basicFetch<RecordingDays>('GET', `recordings/days?cameraIds=${cameraIds.join(',')}&start=${start.getTime()}&days=${days}`, undefined, { signal, alertError: false }),
     },
     events: {
         list: (q: { cameraId?: number, before?: string, from?: string, limit?: number }) => {
@@ -116,6 +134,8 @@ const API = {
             for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
             return basicFetch<{ events: EventInfo[], hasMore: boolean }>('GET', `events?${p}`);
         },
+        /** 🔐 admin: tira a proteção de uma gravação manual */
+        removeManual: (id: number) => basicFetch('DELETE', `events/${id}`, undefined, { alertSuccess: true }),
     },
     discover: {
         scan: () => basicFetch<{ devices: DiscoveredDevice[], subnets: string[] }>('GET', 'discover', undefined, { retryAttempts: 0 }),

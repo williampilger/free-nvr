@@ -9,10 +9,16 @@ import type { CamConfig } from './camera';
 import type { StreamSpec } from './go2rtc';
 
 export async function loadCameras(): Promise<{ all: CamConfig[], enabled: CamConfig[], disabledIds: number[] }> {
-    const rows = await prisma.camera.findMany({ where: { deletedAt: null }, orderBy: { id: 'asc' } });
+    const rows = await prisma.camera.findMany({
+        where: { deletedAt: null },
+        orderBy: { id: 'asc' },
+        // gravação manual em andamento (a web liga/desliga e avisa pelo _configRev)
+        include: { Events: { where: { type: 'manual', endAt: null }, select: { id: true }, take: 1 } },
+    });
     const all = rows.map(r => ({
         id: r.id, name: r.name, sourceMain: r.sourceMain, sourceSub: r.sourceSub, recordMode: r.recordMode, recordAudio: r.recordAudio,
         transcode: r.transcode, motionEnabled: r.motionEnabled, motionSensitivity: r.motionSensitivity, preSeconds: r.preSeconds, postSeconds: r.postSeconds,
+        manual: r.Events.length > 0,
     }));
     const enabledIds = new Set(rows.filter(r => r.enabled).map(r => r.id));
     return { all, enabled: all.filter(c => enabledIds.has(c.id)), disabledIds: rows.filter(r => !r.enabled).map(r => r.id) };

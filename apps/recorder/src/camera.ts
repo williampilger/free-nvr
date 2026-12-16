@@ -18,6 +18,8 @@
  *   Ficar sempre ligado também mantém a conexão secundária com a câmera aberta: a grade do ao vivo não reconecta.
  * MOVIMENTO: cada movimento vira um evento, com uma foto (go2rtc) em <gravações>/<id>/events/<evento>.jpg.
  *   No modo "events", os trechos sem movimento são apagados depois (retention.ts).
+ * MANUAL (2026.12.16): o botão Gravar do ao vivo abre um evento "manual". Enquanto ele está aberto a gravação roda
+ *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +43,8 @@ export type CamConfig = {
     motionSensitivity: number;
     preSeconds: number;
     postSeconds: number;
+    /** gravação manual em andamento */
+    manual: boolean;
 };
 
 export type CamStatus = { state: 'online' | 'connecting' | 'error' | 'idle', recording: boolean, motion: boolean, error: string | null, lastSegmentAt: Date | null };
@@ -55,7 +59,10 @@ export function segmentStart(rel: string): Date | null {
     return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
 }
 
-export const recordKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.recordMode, c.recordAudio, c.transcode]);
+/** o ffmpeg da gravação só reinicia quando muda o que ele grava (o modo só muda o que a limpeza guarda) */
+export const recordKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.recordAudio, c.transcode]);
+/** grava: modo diferente de "não gravar", ou gravação manual em andamento */
+export const records = (c: CamConfig) => c.recordMode !== 'off' || c.manual;
 /** o olheiro só reinicia quando muda a fonte que ele lê */
 export const watcherKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub]);
 export const motionKey = (c: CamConfig) => JSON.stringify([c.recordMode, c.motionEnabled, c.motionSensitivity, c.postSeconds]);
@@ -101,6 +108,8 @@ export class CameraWorker {
     constructor(public cfg: CamConfig) { }
 
     get id() { return this.cfg.id; }
+    /** o ffmpeg da gravação está rodando (o arquivo mais novo ainda está aberto) */
+    get isRecording() { return !!this.rec?.running; }
     private get dir() { return path.join(recordingsDir(), String(this.cfg.id)); }
 
     async init() {
@@ -109,15 +118,15 @@ export class CameraWorker {
         const rows = await prisma.segment.findMany({ where: { cameraId: this.id, startAt: { gte: since } }, select: { path: true, startAt: true }, orderBy: { startAt: 'desc' } });
         for (const r of rows) this.indexed.add(r.path);
         this.lastSegmentAt = rows[0]?.startAt ?? null;
-        // evento que ficou aberto (recorder caiu no meio): fecha
-        await prisma.event.updateMany({ where: { cameraId: this.id, endAt: null }, data: { endAt: new Date() } });
+        // movimento que ficou aberto (recorder caiu no meio): fecha. A gravação manual continua (quem para é a pessoa)
+        await prisma.event.updateMany({ where: { cameraId: this.id, type: 'motion', endAt: null }, data: { endAt: new Date() } });
         this.apply(this.cfg, true);
     }
 
     /** aplica uma configuração nova, reiniciando só o que mudou */
     apply(cfg: CamConfig, first = false) {
         this.cfg = cfg;
-        const rk = cfg.recordMode === 'off' ? '' : recordKey(cfg);
+        const rk = records(cfg) ? recordKey(cfg) : '';
         const wk = watcherKey(cfg);
         const mk = needsMotion(cfg) ? motionKey(cfg) : '';
         if (first || rk !== this.keys.rec) {
@@ -256,18 +265,26 @@ export class CameraWorker {
         }
         const endAt = new Date(start.getTime() + dur * 1000);
         const c = this.cfg;
-        const hit = await prisma.event.findFirst({
-            where: {
-                cameraId: this.id,
-                startAt: { lte: new Date(endAt.getTime() + c.postSeconds * 1000) },
-                OR: [{ endAt: null }, { endAt: { gte: new Date(start.getTime() - c.preSeconds * 1000) } }],
-            },
-            select: { id: true },
-        });
+        const [hit, manual] = await Promise.all([
+            prisma.event.findFirst({
+                where: {
+                    cameraId: this.id,
+                    type: 'motion',
+                    startAt: { lte: new Date(endAt.getTime() + c.postSeconds * 1000) },
+                    OR: [{ endAt: null }, { endAt: { gte: new Date(start.getTime() - c.preSeconds * 1000) } }],
+                },
+                select: { id: true },
+            }),
+            // dentro de uma gravação manual (aberta ou não): protegido
+            prisma.event.findFirst({
+                where: { cameraId: this.id, type: 'manual', startAt: { lt: endAt }, OR: [{ endAt: null }, { endAt: { gt: start } }] },
+                select: { id: true },
+            }),
+        ]);
         await prisma.segment.upsert({
             where: { path: rel },
-            create: { cameraId: this.id, path: rel, startAt: start, endAt, sizeBytes: st.size, hasMotion: !!hit },
-            update: { endAt, sizeBytes: st.size },
+            create: { cameraId: this.id, path: rel, startAt: start, endAt, sizeBytes: st.size, hasMotion: !!hit, keep: !!manual },
+            update: { endAt, sizeBytes: st.size, ...(manual ? { keep: true } : {}) },
         });
         this.indexed.add(rel);
         if (!this.lastSegmentAt || start > this.lastSegmentAt) this.lastSegmentAt = start;
@@ -372,7 +389,8 @@ export class CameraWorker {
         else state = 'connecting';
         // REC = o que está sendo gravado agora vai ficar guardado. No modo "events" o ffmpeg grava sem parar e a limpeza
         // apaga depois o que não teve movimento: aí só é REC durante o movimento (o detector já inclui os segundos depois).
-        const kept = this.cfg.recordMode !== 'events' || this.status.motion;
+        // Gravação manual: sempre REC. Modo "off" sem manual nem chega aqui com gravação.
+        const kept = this.cfg.manual || this.cfg.recordMode !== 'events' || this.status.motion;
         this.status = { state, recording: recOk && kept, motion: this.status.motion, error: state === 'online' ? null : error, lastSegmentAt: this.lastSegmentAt };
     }
 }

@@ -44,6 +44,18 @@ enum Transcode {
 
 enum EventType {
   motion
+  /// gravação manual (botão Gravar do ao vivo): os trechos dentro dela ficam protegidos da limpeza
+  manual
+}
+
+enum ExportStatus {
+  /// na fila
+  pending
+  /// esperando o último trecho do intervalo fechar (gravação ainda em andamento)
+  waiting
+  running
+  done
+  error
 }
 
 // ─── Usuários ────────────────────────────────────────────────────────────────
@@ -167,11 +179,14 @@ model Segment {
   sizeBytes Int      @map("size_bytes")
   /// algum movimento dentro do trecho (com a margem antes/depois)
   hasMotion Boolean  @default(false) @map("has_motion")
+  /// protegido (dentro de uma gravação manual): a limpeza não apaga
+  keep      Boolean  @default(false)
 
   Camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
 
   @@index([cameraId, startAt])
   @@index([startAt])
+  @@index([keep])
   @@map("segments")
 }
 
@@ -198,6 +213,34 @@ model Event {
 
 /// Chave/valor (JSON). Chaves com "_" na frente são internas: _configRev (a web avisa o recorder que algo mudou),
 /// _recorder (pulso e início do recorder), _disk (uso do disco medido pelo recorder).
+/// Exportação: um intervalo de uma ou mais câmeras juntado num MP4 (uma câmera) ou num ZIP (várias).
+/// Quem faz é o recorder (tem o ffmpeg); a web só cria o pedido e entrega o arquivo. Some depois de `expiresAt`.
+model Export {
+  id         Int          @id @default(autoincrement())
+  userId     Int?         @map("user_id")
+  /// JSON: [1, 3, 4]
+  cameraIds  String       @map("camera_ids")
+  startAt    DateTime     @map("start_at")
+  endAt      DateTime     @map("end_at")
+  status     ExportStatus @default(pending)
+  /// o que está fazendo agora / por que falhou
+  message    String?
+  /// relativo à pasta de exportações
+  file       String?
+  /// nome sugerido para o download
+  fileName   String?      @map("file_name")
+  sizeBytes  Int?         @map("size_bytes")
+  /// a exportação nasceu do "Parar" de uma gravação manual
+  fromManual Boolean      @default(false) @map("from_manual")
+  createdAt  DateTime     @default(now()) @map("created_at")
+  finishedAt DateTime?    @map("finished_at")
+  expiresAt  DateTime?    @map("expires_at")
+
+  @@index([status])
+  @@index([userId])
+  @@map("exports")
+}
+
 model Setting {
   key       String   @id
   value     String

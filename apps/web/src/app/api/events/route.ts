@@ -19,6 +19,8 @@ export const GET = route({}, async ({ req, auth }) => {
     const rows = await prisma.event.findMany({
         where: {
             Camera: { deletedAt: null },
+            // a tela Eventos é de movimento; gravações manuais aparecem na linha do tempo das gravações
+            type: 'motion',
             cameraId: cameraId ? (visible && !visible.includes(cameraId) ? -1 : cameraId) : (visible ? { in: visible } : undefined),
             startAt: { lt: before && !Number.isNaN(before.getTime()) ? before : undefined, gte: from && !Number.isNaN(from.getTime()) ? from : undefined },
         },

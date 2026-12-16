@@ -5,6 +5,10 @@ Mudanças relevantes do Free NVR, da mais recente para a mais antiga. Formato in
 ## [Não lançado]
 
 ### Novo
+- **Gravações no jeito Intelbras:** no computador, calendário com os dias gravados e as câmeras ao lado, vídeo em cima e linha do tempo de 24 h embaixo, uma faixa por câmera (clique vai, roda do mouse aproxima, arrastar desloca). No celular, agulha fixa no meio: arrasta a régua e solta, pinça aproxima. Cores: azul gravado, laranja movimento, vermelho gravação manual.
+- **Até 4 câmeras tocando juntas**, no mesmo horário (velocidade, ±30 s, movimento anterior/próximo e pausa valem para todas). Duplo clique amplia uma.
+- **Gravação manual:** botão **Gravar/Parar** na tela da câmera. Grava mesmo com a câmera em "não gravar"; os trechos ficam **protegidos da limpeza** (idade, modo só movimento e disco cheio) até o administrador tirar a proteção. Ao parar, o arquivo do trecho é preparado para baixar.
+- **Exportar:** botão de recorte nas Gravações: marque início e fim (botões ou arrastando na régua, no computador), escolha as câmeras e baixe um MP4 (uma câmera) ou um ZIP (várias). O servidor monta o arquivo sem recodificar; a bandeja **Exportações** avisa quando fica pronto. Disponível por 24 h, até 24 h de vídeo por exportação.
 - **Imagem na hora ao abrir:** o gravador mantém a foto mais recente de cada câmera (1 por segundo, da imagem secundária) e o app a mostra imediatamente, sem esperar o próximo quadro-chave da câmera. A imagem secundária também fica sempre conectada.
 - **Ao vivo da câmera:** a imagem secundária aparece primeiro, com a marca "Aguardando alta definição", e é trocada pela principal quando esta começa a tocar ("Alta definição indisponível" se ela falhar).
 - **Reprodução sem tela preta muda:** horário sem gravação mostra "Sem gravação neste horário" e a próxima gravação; arquivo carregando ou sem quadros mostra "Aguardando imagem"; arquivo que não toca diz o motivo (apagado, corrompido, formato que o navegador não decodifica, só áudio).

@@ -10,6 +10,9 @@
  *  3. Idade: trechos e eventos mais velhos que a retenção da câmera (ou a padrão).
  *  4. Disco: acima de maxDiskPercent, apaga os trechos mais antigos (de qualquer câmera) até baixar.
  *  5. Pastas de dias que ficaram vazias.
+ * 2026.12.16 - Trechos protegidos (keep: dentro de uma gravação manual) nunca são apagados por 2, 3 ou 4, e as
+ *   gravações manuais (eventos) também ficam. Só somem com a câmera removida com "apagar as gravações" ou quando a
+ *   pessoa tira a proteção.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,12 +78,12 @@ export async function runRetention(settings: Settings) {
         // 2. modo events: trecho sem movimento perto
         if (c.recordMode === 'events' && !c.deletedAt) {
             const limit = new Date(now - (c.postSeconds + ENV.SEGMENT_SECONDS + 120) * 1000);
-            const cands = await prisma.segment.findMany({ where: { cameraId: c.id, hasMotion: false, endAt: { lt: limit } }, select: { id: true, path: true, startAt: true, endAt: true }, take: BATCH, orderBy: { startAt: 'asc' } });
+            const cands = await prisma.segment.findMany({ where: { cameraId: c.id, hasMotion: false, keep: false, endAt: { lt: limit } }, select: { id: true, path: true, startAt: true, endAt: true }, take: BATCH, orderBy: { startAt: 'asc' } });
             const drop: { id: number, path: string }[] = [];
             const keep: number[] = [];
             for (const s of cands) {
                 const hit = await prisma.event.findFirst({
-                    where: { cameraId: c.id, startAt: { lte: new Date(s.endAt.getTime() + c.preSeconds * 1000) }, OR: [{ endAt: null }, { endAt: { gte: new Date(s.startAt.getTime() - c.postSeconds * 1000) } }] },
+                    where: { cameraId: c.id, type: 'motion', startAt: { lte: new Date(s.endAt.getTime() + c.preSeconds * 1000) }, OR: [{ endAt: null }, { endAt: { gte: new Date(s.startAt.getTime() - c.postSeconds * 1000) } }] },
                     select: { id: true },
                 });
                 if (hit) keep.push(s.id); else drop.push(s);
@@ -93,11 +96,11 @@ export async function runRetention(settings: Settings) {
         const days = c.retentionDays ?? settings.retentionDays;
         const cutoff = new Date(now - days * 86_400_000);
         for (;;) {
-            const old = await prisma.segment.findMany({ where: { cameraId: c.id, endAt: { lt: cutoff } }, select: { id: true, path: true }, take: BATCH });
+            const old = await prisma.segment.findMany({ where: { cameraId: c.id, keep: false, endAt: { lt: cutoff } }, select: { id: true, path: true }, take: BATCH });
             if (!old.length) break;
             removed += await deleteSegments(old);
         }
-        await deleteEvents(await prisma.event.findMany({ where: { cameraId: c.id, startAt: { lt: cutoff } }, select: { id: true, snapshot: true } }));
+        await deleteEvents(await prisma.event.findMany({ where: { cameraId: c.id, type: 'motion', startAt: { lt: cutoff } }, select: { id: true, snapshot: true } }));
     }
 
     // 4. disco cheio
@@ -105,14 +108,14 @@ export async function runRetention(settings: Settings) {
     for (let du = diskUsage(); du && du.totalBytes > 0 && guard < 200; du = diskUsage(), guard++) {
         const usedPct = ((du.totalBytes - du.freeBytes) / du.totalBytes) * 100;
         if (usedPct <= settings.maxDiskPercent) break;
-        const oldest = await prisma.segment.findMany({ orderBy: { startAt: 'asc' }, take: 50, select: { id: true, path: true, startAt: true } });
+        const oldest = await prisma.segment.findMany({ where: { keep: false }, orderBy: { startAt: 'asc' }, take: 50, select: { id: true, path: true, startAt: true } });
         if (!oldest.length) {
-            if (guard === 0) LogSystem.ERROR(261214130103, `disco das gravações com ${usedPct.toFixed(0)}% de uso e nada mais para apagar: outra coisa está enchendo o disco`);
+            if (guard === 0) LogSystem.ERROR(261214130103, `disco das gravações com ${usedPct.toFixed(0)}% de uso e nada mais para apagar (só gravações manuais protegidas ou arquivos de fora)`);
             break;
         }
         removed += await deleteSegments(oldest);
         const last = oldest.at(-1)!.startAt;
-        await deleteEvents(await prisma.event.findMany({ where: { startAt: { lt: last } }, select: { id: true, snapshot: true } }));
+        await deleteEvents(await prisma.event.findMany({ where: { type: 'motion', startAt: { lt: last } }, select: { id: true, snapshot: true } }));
         if (guard === 0) LogSystem.warn(261214130104, `disco com ${usedPct.toFixed(0)}% de uso (limite ${settings.maxDiskPercent}%): apagando as gravações mais antigas`);
     }
 

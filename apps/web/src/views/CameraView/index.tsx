@@ -18,11 +18,13 @@
  *    que o navegador não decodifica, só áudio). Os arquivos são cópia da câmera (sem recodificar): o aviso é na tela.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MdChevronLeft, MdChevronRight, MdDownload, MdFullscreen, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
+import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
+import { toast } from 'react-toastify';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type SegmentInfo } from '@nvr/shared';
-import API, { urls } from '@/api';
+import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
+import { useDesktop } from '@/components/useMediaQuery';
 import { Segmented } from '@/components/ui';
 
 const RATES = [1, 2, 4, 8] as const;
@@ -35,6 +37,10 @@ type Props = {
     initialTime?: number | null;
     /** a câmera tem imagem secundária própria (mostrada enquanto a principal conecta) */
     hasSub?: boolean;
+    /** gravação manual em andamento desde (ISO) */
+    manualSince?: string | null;
+    /** começou/parou a gravação manual: quem usa recarrega a câmera */
+    onManualChange?: () => void;
 };
 
 /** situação do <video> da gravação */
@@ -52,7 +58,21 @@ const MEDIA_ERROR: Record<number, string> = {
     4: 'O navegador não consegue tocar este arquivo (formato não suportado, ex.: H.265).',
 };
 
-export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false }: Props) {
+export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange }: Props) {
+    const desktop = useDesktop();
+    const [manualBusy, setManualBusy] = useState(false);
+    /** botão Gravar/Parar: parar já pede o arquivo do trecho para baixar (bandeja Exportações) */
+    const toggleManual = async () => {
+        setManualBusy(true);
+        const r = await API.cameras.manual(cameraId, manualSince ? 'stop' : 'start');
+        setManualBusy(false);
+        if (!r.success) return;
+        onManualChange?.();
+        if (r.data.exportId) {
+            notifyExports();
+            toast.success('Gravação salva e protegida da limpeza. O arquivo para baixar fica pronto em até 1 minuto (Exportações).');
+        } else if (r.data.manualSince) toast.info('Gravando. Os trechos ficam protegidos da limpeza.', { autoClose: 2500 });
+    };
     const [dayKey, setDayKey] = useState(() => toDateKey(initialTime ?? Date.now()));
     const day = useMemo(() => dayOf(dayKey), [dayKey]);
     const isToday = dayKey === toDateKey(Date.now());
@@ -265,6 +285,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     <Overlay title={play === 'loading' ? 'Carregando o trecho...' : 'Aguardando imagem...'} />
                 )}
                 <div className="pointer-events-none absolute left-2 top-2 flex gap-1">
+                    {manualSince && <span className="chip bg-live text-ink-inverse"><span className="size-2 animate-pulse rounded-full bg-ink-inverse" /> GRAVANDO <Elapsed since={manualSince} /></span>}
                     {live
                         ? <span className="chip bg-live text-ink-inverse"><span className="size-2 rounded-full bg-ink-inverse" /> AO VIVO</span>
                         : position !== null && <span className="chip bg-overlay-strong text-ink tabular-nums">{formatDate(position)} {formatTime(position)}</span>}
@@ -287,6 +308,12 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                 <button className="ctl" onClick={() => toggleFullscreen(box.current, live ? liveVideo.current : video.current)} title="Tela cheia"><MdFullscreen /></button>
                 {!live && seg && <a className="ctl" href={urls.segmentDownload(seg.id)} title="Baixar este trecho" download><MdDownload /></a>}
                 {!live && <Segmented value={rate} onChange={setRate} options={RATES.map(r => ({ value: r, label: `${r}x` }))} />}
+                {allowLive && (
+                    <button className={`btn ${manualSince ? 'btn-live' : ''}`} onClick={() => void toggleManual()} disabled={manualBusy}
+                        title={manualSince ? 'Parar e preparar o arquivo para baixar' : 'Gravar agora (protegido da limpeza)'}>
+                        {manualSince ? <><MdStop /> Parar</> : <><MdFiberManualRecord className="text-live" /> Gravar</>}
+                    </button>
+                )}
                 {allowLive && isToday && !live && <button className="btn btn-live ml-auto" onClick={goLive}><span className="size-2 rounded-full bg-ink-inverse" /> Ao vivo</button>}
             </div>
 
@@ -298,7 +325,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     <button className="btn btn-ghost btn-xs" onClick={() => shiftDay(1)} disabled={isToday} aria-label="Próximo dia"><MdChevronRight className="text-lg" /></button>
                     <span className="ml-auto text-[12px] text-ink-muted">{data.events.length} movimento(s)</span>
                 </div>
-                <Timeline day={day} segments={segs} events={data.events} position={live ? null : position} live={live && isToday} onSeek={seek} />
+                <Timeline day={day} rows={[{ id: cameraId, segments: segs, events: data.events }]} position={live ? null : position} live={live && isToday} onSeek={seek} mode={desktop ? 'nvr' : 'app'} />
             </div>
 
             {/* movimentos do dia */}
@@ -350,4 +377,15 @@ function LiveDual({ cameraId, hasSub, muted, onVideo }: { cameraId: number, hasS
             )}
         </div>
     );
+}
+
+/** tempo desde (mm:ss ou h:mm:ss), atualizado a cada segundo */
+function Elapsed({ since }: { since: string }) {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(iv); }, []);
+    const s = Math.max(0, Math.floor((now - new Date(since).getTime()) / 1000));
+    const h = Math.floor(s / 3600);
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return <span className="tabular-nums">{h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`}</span>;
 }

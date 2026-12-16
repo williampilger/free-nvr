@@ -3,17 +3,18 @@
  * Authenty AE - Bom Princípio-RS  |  github.com/authentyAE
  * by: will.i.am                   |  github.com/williampilger
  *
- * 2026.12.14 - Linha do tempo de um dia: trechos gravados (azul), movimento (laranja), agulha (o que está tocando)
- *
- * - Toque/clique: vai para aquele horário. Arrastar: mostra o horário embaixo do dedo e solta para ir.
- * - Zoom: dia inteiro, 6 h ou 1 h (centralizado na agulha); as setas andam pela janela.
- * - Hoje: a ponta direita é "agora" (ao vivo).
- * Os trechos vizinhos (folga < 5 s) viram um bloco só: um dia de gravação contínua são ~1440 arquivos.
+ * 2026.12.14 - Linha do tempo de um dia
+ * 2026.12.16 - Refeita no jeito dos gravadores Intelbras, em dois estilos:
+ *  - "nvr" (computador): régua parada, a agulha anda. Clique vai para o horário; roda do mouse aproxima/afasta no
+ *    ponto do mouse; arrastar desloca a régua. No modo recorte, arrastar marca o trecho a exportar.
+ *  - "app" (celular): agulha FIXA no meio; arrastar a régua escolhe o horário (solta = vai), pinça aproxima/afasta,
+ *    tocar num ponto vai direto para ele.
+ * Uma linha por câmera: azul = gravado, laranja = movimento, vermelho = gravação manual (protegida).
+ * Trechos vizinhos (folga < 5 s) viram um bloco só: um dia de gravação contínua são ~1440 arquivos.
  */
-import { useMemo, useRef, useState, type PointerEvent } from 'react';
-import { MdChevronLeft, MdChevronRight } from 'react-icons/md';
-import { formatTime, pad2, type EventInfo, type SegmentInfo } from '@nvr/shared';
-import { Segmented } from './ui';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { MdRemove, MdAdd } from 'react-icons/md';
+import { formatDate, formatTime, pad2, type EventInfo, type SegmentInfo } from '@nvr/shared';
 
 type Range = { s: number, e: number };
 
@@ -27,107 +28,261 @@ function merge(items: Range[], gapMs: number): Range[] {
     return out;
 }
 
+export type TimelineRow = { id: number | string, label?: string, segments: SegmentInfo[], events: EventInfo[] };
+export type TimelineMode = 'nvr' | 'app';
+
 type Props = {
     /** início do dia (00:00 local) */
     day: Date;
-    segments: SegmentInfo[];
-    events: EventInfo[];
-    /** horário que está tocando (null = ao vivo / nada) */
+    rows: TimelineRow[];
+    /** horário tocando (null = ao vivo / nada) */
     position: number | null;
     live?: boolean;
     onSeek: (t: number) => void;
+    mode?: TimelineMode;
+    /** trecho marcado para exportar */
+    selection?: Range | null;
+    /** modo recorte: no estilo nvr, arrastar marca o trecho */
+    selecting?: boolean;
+    onSelect?: (r: Range) => void;
 };
 
-const ZOOMS = [{ value: 24, label: 'Dia' }, { value: 6, label: '6 h' }, { value: 1, label: '1 h' }] as const;
+const MIN = 60_000;
+const HOUR = 3600_000;
+const MIN_SPAN = 5 * MIN;
+const MAX_SPAN = 24 * HOUR;
+const PRESETS = [{ span: 24 * HOUR, label: '24 h' }, { span: 6 * HOUR, label: '6 h' }, { span: HOUR, label: '1 h' }, { span: 10 * MIN, label: '10 min' }];
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360].map(m => m * MIN);
+const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
-export default function Timeline({ day, segments, events, position, live, onSeek }: Props) {
+export default function Timeline({ day, rows, position, live, onSeek, mode = 'nvr', selection, selecting, onSelect }: Props) {
     const bar = useRef<HTMLDivElement>(null);
     const dayStart = day.getTime();
     const dayEnd = dayStart + 86_400_000;
-    const [zoom, setZoom] = useState<24 | 6 | 1>(24);
+    const app = mode === 'app';
+    const [span, setSpan] = useState(app ? 2 * HOUR : 24 * HOUR);
+    /** centro escolhido pela pessoa (arrastou/aproximou); null = acompanha a agulha */
     const [center, setCenter] = useState<number | null>(null);
     const [hover, setHover] = useState<number | null>(null);
-    const dragging = useRef(false);
+    /** estilo app: horário sob a agulha enquanto arrasta */
+    const [preview, setPreview] = useState<number | null>(null);
+    const [width, setWidth] = useState(600);
+    const drag = useRef<{ x: number, center: number, moved: boolean, t0: number } | null>(null);
+    const pointers = useRef(new Map<number, number>());
+    const pinch = useRef<{ dist: number, span: number } | null>(null);
+    const [now, setNow] = useState(() => Date.now());
 
-    const now = Date.now();
-    const span = zoom * 3600_000;
-    const c = center ?? position ?? Math.min(now, dayEnd - 1);
-    const viewStart = zoom === 24 ? dayStart : Math.min(Math.max(dayStart, c - span / 2), dayEnd - span);
+    useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(iv); }, []);
+    useEffect(() => { setCenter(null); setPreview(null); }, [dayStart]);
+    useEffect(() => {
+        const el = bar.current;
+        if (!el) return;
+        const ro = new ResizeObserver(() => setWidth(el.clientWidth || 600));
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
+    const needle = live ? now : position;
+    const fallback = Math.min(now, dayEnd - 1) >= dayStart ? Math.min(now, dayEnd - 1) : dayStart + 12 * HOUR;
+    const c = preview ?? center ?? needle ?? fallback;
+    // app: a agulha é sempre o meio (pode passar do dia); nvr: a janela fica dentro do dia
+    const viewStart = app ? c - span / 2 : clamp(c - span / 2, dayStart, dayEnd - span);
     const viewEnd = viewStart + span;
     const pct = (t: number) => ((t - viewStart) / span) * 100;
+    const timeAtX = (clientX: number) => {
+        const r = bar.current!.getBoundingClientRect();
+        return viewStart + ((clientX - r.left) / r.width) * span;
+    };
 
-    const recBlocks = useMemo(() => merge(segments.map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })), 5000), [segments]);
-    const motionBlocks = useMemo(() => merge(events.map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })), 2000), [events]);
+    // nvr: a agulha saiu da janela (tocando): a janela pula para ela
+    useEffect(() => {
+        if (app || center === null || needle === null) return;
+        if (needle < viewStart || needle > viewEnd) setCenter(needle);
+    }, [needle]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // roda do mouse: aproxima/afasta mantendo o horário embaixo do mouse (listener não passivo, para impedir a rolagem)
+    const live_ = useRef({ span, c, viewStart });
+    live_.current = { span, c, viewStart };
+    useEffect(() => {
+        const el = bar.current;
+        if (!el) return;
+        const onWheel = (e: WheelEvent) => {
+            e.preventDefault();
+            const { span: sp, c: cur, viewStart: vs } = live_.current;
+            const ns = clamp(sp * Math.exp(e.deltaY * 0.0015), MIN_SPAN, MAX_SPAN);
+            setSpan(ns);
+            if (app) return; // agulha fixa: aproxima em volta dela
+            const r = el.getBoundingClientRect();
+            const tAt = vs + ((e.clientX - r.left) / r.width) * sp;
+            setCenter(clamp(tAt + (cur - tAt) * (ns / sp), dayStart + ns / 2, dayEnd - ns / 2));
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+    }, [app, dayStart, dayEnd]);
+
+    const rowBlocks = useMemo(() => rows.map(r => ({
+        id: r.id,
+        label: r.label,
+        rec: merge(r.segments.map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })), 5000),
+        manual: merge([
+            ...r.segments.filter(s => s.keep).map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })),
+            ...r.events.filter(e => e.type === 'manual').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })),
+        ], 5000),
+        motion: merge(r.events.filter(e => e.type === 'motion').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })), 2000),
+    })), [rows]);
 
     const ticks = useMemo(() => {
-        const step = zoom === 24 ? 3 : zoom === 6 ? 1 : 0.25;
+        const maxLabels = Math.max(3, Math.floor(width / 64));
+        const step = TICK_STEPS.find(s => span / s <= maxLabels) ?? 6 * HOUR;
         const out: number[] = [];
-        for (let t = dayStart; t <= dayEnd; t += step * 3600_000) if (t >= viewStart && t <= viewEnd) out.push(t);
-        return out;
-    }, [zoom, dayStart, dayEnd, viewStart, viewEnd]);
+        const first = dayStart + Math.ceil((viewStart - dayStart) / step) * step;
+        for (let t = first; t <= viewEnd; t += step) out.push(t);
+        return { list: out, step };
+    }, [span, width, viewStart, viewEnd, dayStart]);
 
-    const timeAt = (clientX: number) => {
-        const r = bar.current!.getBoundingClientRect();
-        const f = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-        return viewStart + f * span;
+    // ─── ponteiro: clique, arrastar, pinça ──────────────────────────────────
+    const down = (e: RPointerEvent<HTMLDivElement>) => {
+        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+        pointers.current.set(e.pointerId, e.clientX);
+        if (pointers.current.size === 2) {
+            const [a, b] = [...pointers.current.values()];
+            pinch.current = { dist: Math.max(10, Math.abs(a - b)), span };
+            drag.current = null;
+            return;
+        }
+        drag.current = { x: e.clientX, center: c, moved: false, t0: timeAtX(e.clientX) };
     };
-    const down = (e: PointerEvent) => {
-        dragging.current = true;
-        (e.target as Element).setPointerCapture?.(e.pointerId);
-        setHover(timeAt(e.clientX));
+    const move = (e: RPointerEvent<HTMLDivElement>) => {
+        if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, e.clientX);
+        if (pinch.current && pointers.current.size === 2) {
+            const [a, b] = [...pointers.current.values()];
+            setSpan(clamp(pinch.current.span * (pinch.current.dist / Math.max(10, Math.abs(a - b))), MIN_SPAN, MAX_SPAN));
+            return;
+        }
+        const d = drag.current;
+        if (!d) {
+            if (!app && e.pointerType === 'mouse') setHover(timeAtX(e.clientX));
+            return;
+        }
+        const dx = e.clientX - d.x;
+        if (Math.abs(dx) > 4) d.moved = true;
+        if (!d.moved) return;
+        if (!app && selecting && onSelect) {
+            const t = clamp(timeAtX(e.clientX), dayStart, Math.min(dayEnd, Date.now()));
+            const t0 = clamp(d.t0, dayStart, Math.min(dayEnd, Date.now()));
+            onSelect({ s: Math.min(t0, t), e: Math.max(t0, t) });
+            setHover(t);
+            return;
+        }
+        const w = bar.current?.clientWidth || 1;
+        const nc = d.center - (dx / w) * span;
+        if (app) setPreview(clamp(nc, dayStart, Math.min(dayEnd, Date.now())));
+        else { setCenter(clamp(nc, dayStart + span / 2, dayEnd - span / 2)); setHover(null); }
     };
-    const move = (e: PointerEvent) => {
-        if (e.pointerType === 'mouse' || dragging.current) setHover(timeAt(e.clientX));
+    const up = (e: RPointerEvent<HTMLDivElement>) => {
+        pointers.current.delete(e.pointerId);
+        if (pinch.current) {
+            if (pointers.current.size < 2) pinch.current = null;
+            return;
+        }
+        const d = drag.current;
+        drag.current = null;
+        if (!d) return;
+        if (!d.moved) {
+            const t = clamp(timeAtX(e.clientX), dayStart, Math.min(dayEnd, Date.now()));
+            setPreview(null);
+            setCenter(app ? null : center);
+            onSeek(t);
+            return;
+        }
+        if (app && preview !== null) {
+            const t = preview;
+            setPreview(null);
+            onSeek(t);
+        }
+        if (!app && selecting) setHover(null);
     };
-    const up = (e: PointerEvent) => {
-        if (!dragging.current) return;
-        dragging.current = false;
-        const t = timeAt(e.clientX);
-        setHover(null);
-        onSeek(Math.min(t, Date.now()));
+    const cancel = (e: RPointerEvent<HTMLDivElement>) => {
+        pointers.current.delete(e.pointerId);
+        pinch.current = null;
+        drag.current = null;
+        setPreview(null);
     };
-    const pan = (dir: -1 | 1) => setCenter(Math.min(dayEnd, Math.max(dayStart, c + dir * span * 0.75)));
-    const label = (t: number) => (t >= dayEnd ? '24:00' : `${pad2(new Date(t).getHours())}:${pad2(new Date(t).getMinutes())}`);
+
+    const zoomTo = (ns: number) => { setSpan(clamp(ns, MIN_SPAN, MAX_SPAN)); if (!app) setCenter(null); };
+    const label = (t: number) => {
+        if (t >= dayEnd && t - dayEnd < MIN) return '24:00';
+        const d = new Date(t);
+        return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    };
+    const rowH = rows.length > 1 ? (app ? 'h-8' : 'h-7') : (app ? 'h-14' : 'h-12');
+    const blockStyle = (b: Range) => ({ left: `${Math.max(0, pct(b.s))}%`, width: `${Math.max(0.2, pct(Math.min(b.e, viewEnd)) - Math.max(0, pct(b.s)))}%` });
+    const inView = (b: Range) => b.e > viewStart && b.s < viewEnd;
+    const shown = app ? (preview ?? needle ?? c) : null;
 
     return (
         <div className="select-none">
-            <div className="mb-2 flex items-center justify-between gap-2">
-                <Segmented value={zoom} onChange={z => { setZoom(z); setCenter(null); }} options={ZOOMS.map(z => ({ value: z.value, label: z.label }))} />
-                <div className="flex items-center gap-1 text-[12px] text-ink-muted">
-                    {zoom !== 24 && <button className="btn btn-ghost btn-xs" onClick={() => pan(-1)} aria-label="Antes"><MdChevronLeft className="text-lg" /></button>}
-                    <span className="tabular-nums">{label(viewStart)} - {label(viewEnd)}</span>
-                    {zoom !== 24 && <button className="btn btn-ghost btn-xs" onClick={() => pan(1)} aria-label="Depois"><MdChevronRight className="text-lg" /></button>}
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                {app
+                    ? <div className="tabular-nums text-[15px] font-semibold text-ink">{shown !== null ? `${formatDate(shown)} ${formatTime(shown)}` : '-'}{preview !== null && <span className="ml-2 text-[12px] font-normal text-ink-muted">solte para ir</span>}</div>
+                    : <span className="tabular-nums text-[12px] text-ink-muted">{label(viewStart)} - {label(viewEnd)}</span>}
+                <div className="flex items-center gap-1">
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => zoomTo(span * 2)} aria-label="Afastar" title="Afastar"><MdRemove /></button>
+                    <div className="inline-flex gap-0.5 rounded-lg border border-line bg-surface-alt p-0.5">
+                        {PRESETS.map(p => (
+                            <button key={p.span} type="button" onClick={() => zoomTo(p.span)}
+                                className={`rounded-md px-2 py-0.5 text-[12px] ${Math.abs(span - p.span) < 1000 ? 'bg-accent text-ink-inverse' : 'text-ink-muted hover:text-ink'}`}>{p.label}</button>
+                        ))}
+                    </div>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => zoomTo(span / 2)} aria-label="Aproximar" title="Aproximar"><MdAdd /></button>
                 </div>
             </div>
-            <div ref={bar} className="relative h-14 cursor-pointer touch-none overflow-hidden rounded-lg border border-line bg-tl-bg"
-                onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { if (!dragging.current) setHover(null); }}>
-                {/* futuro (hoje) */}
-                {now < viewEnd && <div className="absolute inset-y-0 right-0 bg-surface-alt/60" style={{ left: `${Math.max(0, pct(now))}%` }} />}
-                {/* gravado */}
-                {recBlocks.filter(b => b.e > viewStart && b.s < viewEnd).map(b => (
-                    <div key={`r${b.s}`} className="absolute top-2 h-7 rounded-[3px] bg-tl-rec" style={{ left: `${Math.max(0, pct(b.s))}%`, width: `${Math.max(0.25, pct(Math.min(b.e, viewEnd)) - Math.max(0, pct(b.s)))}%` }} />
-                ))}
-                {/* movimento */}
-                {motionBlocks.filter(b => b.e > viewStart && b.s < viewEnd).map(b => (
-                    <div key={`m${b.s}`} className="absolute top-9 h-2.5 rounded-[2px] bg-tl-motion" style={{ left: `${Math.max(0, pct(b.s))}%`, width: `${Math.max(0.3, pct(Math.min(b.e, viewEnd)) - Math.max(0, pct(b.s)))}%` }} />
-                ))}
-                {/* marcas de hora */}
-                {ticks.map(t => (
-                    <div key={t} className="pointer-events-none absolute bottom-0 h-2 w-px bg-line-strong" style={{ left: `${pct(t)}%` }} />
-                ))}
-                {/* agulha */}
-                {(live ? now : position) !== null && (live ? now : position)! >= viewStart && (live ? now : position)! <= viewEnd && (
-                    <div className={`pointer-events-none absolute inset-y-0 w-0.5 ${live ? 'bg-live' : 'bg-tl-needle'}`} style={{ left: `${pct(live ? now : position!)}%` }} />
+            <div ref={bar} className={`relative touch-none overflow-hidden rounded-lg border border-line bg-tl-bg ${selecting && !app ? 'cursor-crosshair' : app ? 'cursor-grab' : 'cursor-pointer'}`}
+                onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}
+                onPointerLeave={() => { if (!drag.current) setHover(null); }}>
+                <div className="flex flex-col gap-px py-1">
+                    {rowBlocks.map(r => (
+                        <div key={r.id} className={`relative ${rowH}`}>
+                            {r.rec.filter(inView).map(b => <div key={`r${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-rec" style={blockStyle(b)} />)}
+                            {r.motion.filter(inView).map(b => <div key={`m${b.s}`} className="absolute bottom-0.5 h-1/3 rounded-[2px] bg-tl-motion" style={blockStyle(b)} />)}
+                            {r.manual.filter(inView).map(b => <div key={`k${b.s}`} className="absolute top-0.5 h-1/3 rounded-[2px] bg-tl-manual" style={blockStyle(b)} />)}
+                            {r.label && rows.length > 1 && <span className="pointer-events-none absolute left-1 top-1/2 max-w-[40%] -translate-y-1/2 truncate rounded bg-overlay px-1 text-[10px] leading-4 text-ink">{r.label}</span>}
+                        </div>
+                    ))}
+                </div>
+                {/* fora do dia e futuro */}
+                {viewStart < dayStart && <div className="pointer-events-none absolute inset-y-0 left-0 bg-tl-outside" style={{ width: `${pct(dayStart)}%` }} />}
+                {Math.min(now, dayEnd) < viewEnd && <div className="pointer-events-none absolute inset-y-0 right-0 bg-tl-outside" style={{ left: `${Math.max(0, pct(Math.min(now, dayEnd)))}%` }} />}
+                {/* trecho marcado */}
+                {selection && selection.e > viewStart && selection.s < viewEnd && (
+                    <div className="pointer-events-none absolute inset-y-0 border-x-2 border-accent bg-tl-select" style={blockStyle(selection)} />
                 )}
-                {hover !== null && (
+                {/* marcas */}
+                {ticks.list.map(t => <div key={t} className="pointer-events-none absolute bottom-0 h-1.5 w-px bg-line-strong" style={{ left: `${pct(t)}%` }} />)}
+                {/* agulha */}
+                {app
+                    ? <div className="pointer-events-none absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-tl-needle" />
+                    : needle !== null && needle >= viewStart && needle <= viewEnd && <div className={`pointer-events-none absolute inset-y-0 w-0.5 ${live ? 'bg-live' : 'bg-tl-needle'}`} style={{ left: `${pct(needle)}%` }} />}
+                {!app && hover !== null && (
                     <>
                         <div className="pointer-events-none absolute inset-y-0 w-px bg-ink-muted" style={{ left: `${pct(hover)}%` }} />
                         <div className="chip pointer-events-none absolute top-0.5 bg-overlay-strong text-ink tabular-nums" style={{ left: `clamp(0px, calc(${pct(hover)}% - 28px), calc(100% - 64px))` }}>{formatTime(hover)}</div>
                     </>
                 )}
             </div>
-            <div className="relative mt-1 h-4 text-[11px] text-ink-faint">
-                {ticks.map(t => <span key={t} className="absolute -translate-x-1/2 tabular-nums" style={{ left: `${pct(t)}%` }}>{label(t)}</span>)}
+            <div className="relative mt-1 h-4 overflow-hidden text-[11px] text-ink-faint">
+                {ticks.list.map(t => {
+                    // nas pontas o rótulo encosta na borda (centralizado, ficaria cortado)
+                    const p = pct(t);
+                    const align = p < 3 ? '' : p > 97 ? '-translate-x-full' : '-translate-x-1/2';
+                    return <span key={t} className={`absolute tabular-nums ${align}`} style={{ left: `${p}%` }}>{label(t)}</span>;
+                })}
+            </div>
+            <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-ink-faint">
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-rec" /> Gravado</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-motion" /> Movimento</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-manual" /> Manual (protegida)</span>
+                {app ? <span>Arraste para escolher o horário · pinça para aproximar</span> : <span>{selecting ? 'Arraste para marcar o trecho' : 'Clique para ir · roda do mouse aproxima · arraste para deslocar'}</span>}
             </div>
         </div>
     );

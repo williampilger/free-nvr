@@ -10,12 +10,14 @@
  *  - 30 s : confere o go2rtc de novo (se ele reiniciou, as câmeras voltam pelo yaml; aqui só garante)
  *  - 60 s : limpeza (retention.ts), uso do disco, backup automático da configuração
  *  - 10 s : pulso (_recorder) que a tela Sistema mostra
+ *  - 3 s  : exportações pedidas na web (exports.ts), uma por vez
  * SIGTERM/SIGINT: fecha os arquivos que estão sendo gravados antes de sair (docker stop).
  */
 import { dbReady, ensureDirs, getConfigRev, getInternal, getSettings, prisma, pruneBackups, setInternal, writeBackupFile } from '@nvr/db';
 import { NVR_VERSION, type Settings } from '@nvr/shared';
 import { CameraWorker } from './camera';
 import { loadCameras, toSpecs } from './config';
+import { cleanupExports, processExports, resetRunningExports } from './exports';
 import { go2rtcAlive, reconcile, writeConfig } from './go2rtc';
 import LogSystem from './log';
 import { diskUsage, runRetention } from './retention';
@@ -90,6 +92,7 @@ async function minuteTick() {
     try {
         settings = (await getSettings()).values;
         await runRetention(settings);
+        await cleanupExports();
         const du = diskUsage();
         const agg = await prisma.segment.aggregate({ _sum: { sizeBytes: true } });
         await setInternal('_disk', { ...du, recordingsBytes: agg._sum.sizeBytes ?? 0, at: new Date().toISOString() });
@@ -134,6 +137,7 @@ await dbReady();
 settings = (await getSettings()).values;
 LogSystem.info(261214150109, `Free NVR recorder ${NVR_VERSION} iniciando`);
 for (let i = 0; i < 30 && !(await go2rtcAlive()); i++) await new Promise(r => setTimeout(r, 1000));
+await resetRunningExports();
 await sync();
 await minuteTick();
 
@@ -149,4 +153,5 @@ every(2_000, sync);
 every(5_000, statusTick);
 every(30_000, async () => { if (specs.length || rev >= 0) await reconcile(specs); });
 every(60_000, minuteTick);
+every(3_000, () => processExports(id => workers.get(id)?.isRecording ?? false));
 every(10_000, () => setInternal('_recorder', { lastSeenAt: new Date().toISOString(), startedAt, version: NVR_VERSION }));

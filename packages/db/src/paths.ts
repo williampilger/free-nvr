@@ -39,9 +39,11 @@ export const dataDir = () => resolveDir(process.env.NVR_DATA_DIR, 'data');
 export const recordingsDir = () => resolveDir(process.env.NVR_RECORDINGS_DIR, path.join(dataDir(), 'recordings'));
 export const backupsDir = () => resolveDir(process.env.NVR_BACKUPS_DIR, path.join(dataDir(), 'backups'));
 export const go2rtcDir = () => path.join(dataDir(), 'go2rtc');
+/** 2026.12.16 - exportações prontas para baixar (MP4/ZIP). Somem sozinhas depois de um tempo (recorder) */
+export const exportsDir = () => path.join(dataDir(), 'exports');
 export const dbFile = () => path.join(dataDir(), 'db', 'nvr.db');
 export const databaseUrl = () => `file:${dbFile()}`;
 
 export function ensureDirs() {
-    for (const d of [path.dirname(dbFile()), go2rtcDir(), recordingsDir(), backupsDir()]) fs.mkdirSync(d, { recursive: true });
+    for (const d of [path.dirname(dbFile()), go2rtcDir(), recordingsDir(), backupsDir(), exportsDir()]) fs.mkdirSync(d, { recursive: true });
 }

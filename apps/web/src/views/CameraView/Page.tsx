@@ -14,6 +14,9 @@ import { useIsAdmin } from '@/components/Account';
 import { Empty, Spinner, StatusBadge } from '@/components/ui';
 import CameraView from '.';
 
+/** recarregar a câmera agora (ex.: começou/parou a gravação manual) */
+const RELOAD = 'nvr:camera-reload';
+
 export default function CameraPage({ id, initialTime }: { id: number, initialTime: number | null }) {
     const admin = useIsAdmin();
     const [cam, setCam] = useState<CameraInfo | null | undefined>(undefined);
@@ -25,7 +28,9 @@ export default function CameraPage({ id, initialTime }: { id: number, initialTim
         };
         void load();
         const iv = setInterval(() => void load(), 10_000);
-        return () => { alive = false; clearInterval(iv); };
+        const onReload = () => void load();
+        window.addEventListener(RELOAD, onReload);
+        return () => { alive = false; clearInterval(iv); window.removeEventListener(RELOAD, onReload); };
     }, [id]);
 
     if (cam === undefined) return <Spinner />;
@@ -39,7 +44,8 @@ export default function CameraPage({ id, initialTime }: { id: number, initialTim
                 {admin && <Link href={`/config/cameras/${cam.id}`} className="btn btn-ghost btn-xs ml-auto" title="Configurar"><MdSettings className="text-lg" /></Link>}
             </div>
             {cam.status.error && cam.status.state === 'error' && <div className="mb-2 rounded-lg bg-danger-soft px-3 py-2 text-[13px] text-danger">{cam.status.error}</div>}
-            <CameraView cameraId={cam.id} allowLive={cam.enabled} initialTime={initialTime} hasSub={cam.hasSub} />
+            <CameraView cameraId={cam.id} allowLive={cam.enabled} initialTime={initialTime} hasSub={cam.hasSub}
+                manualSince={cam.manualSince} onManualChange={() => window.dispatchEvent(new Event(RELOAD))} />
         </>
     );
 }

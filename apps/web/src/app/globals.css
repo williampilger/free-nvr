@@ -59,6 +59,9 @@
     --color-tl-rec: #2f5fbf;
     --color-tl-motion: #e9a23b;
     --color-tl-needle: #ffffff;
+    --color-tl-manual: #ff3b4e;                  /* gravação manual (protegida) */
+    --color-tl-select: rgb(61 124 255 / .30);    /* trecho marcado para exportar */
+    --color-tl-outside: rgb(0 0 0 / .45);        /* fora do dia / futuro */
 
     /* Marca do desenvolvedor (identidade william.pilger) - só no DevCredit */
     --color-dev-brand: #0b1020;

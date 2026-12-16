@@ -40,6 +40,8 @@ export type CameraInfo = {
     motionEnabled: boolean;
     hasSub: boolean;
     status: CameraStatusInfo;
+    /** gravação manual em andamento desde (ISO), ou null */
+    manualSince: string | null;
 };
 
 /** só para o admin (tela de edição): inclui as fontes com senha */
@@ -55,9 +57,34 @@ export type CameraDetail = CameraInfo & {
     postSeconds: number;
 };
 
-export type SegmentInfo = { id: number, startAt: string, endAt: string, sizeBytes: number, hasMotion: boolean };
+/** keep: protegido da limpeza (dentro de uma gravação manual) */
+export type SegmentInfo = { id: number, startAt: string, endAt: string, sizeBytes: number, hasMotion: boolean, keep: boolean };
 
-export type EventInfo = { id: number, cameraId: number, cameraName: string, type: 'motion', startAt: string, endAt: string | null, score: number, hasSnapshot: boolean };
+/** motion: movimento detectado | manual: gravação manual (endAt null = ainda gravando) */
+export type EventInfo = { id: number, cameraId: number, cameraName: string, type: 'motion' | 'manual', startAt: string, endAt: string | null, score: number, hasSnapshot: boolean };
+
+/** gravação manual: em andamento desde (ISO) e, ao parar, a exportação criada para baixar */
+export type ManualResult = { manualSince: string | null, exportId: number | null };
+
+export type ExportStatus = 'pending' | 'waiting' | 'running' | 'done' | 'error';
+
+export type ExportInfo = {
+    id: number;
+    cameraIds: number[];
+    cameraNames: string[];
+    startAt: string;
+    endAt: string;
+    status: ExportStatus;
+    message: string | null;
+    fileName: string | null;
+    sizeBytes: number | null;
+    fromManual: boolean;
+    createdAt: string;
+    expiresAt: string | null;
+};
+
+/** dias com gravação: um item por dia pedido (true = tem gravação de alguma das câmeras) */
+export type RecordingDays = { days: boolean[] };
 
 export type UserInfo = {
     id: number;

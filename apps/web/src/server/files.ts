@@ -9,12 +9,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { NextRequest } from 'next/server';
-import { recordingsDir } from '@nvr/db';
+import { exportsDir, recordingsDir } from '@nvr/db';
 import { NotFoundError } from '@/lib/errors';
 
 /** caminho relativo do banco -> absoluto, sem deixar sair da pasta das gravações */
 export function recordingPath(rel: string): string {
-    const root = path.resolve(recordingsDir());
+    return inside(recordingsDir(), rel);
+}
+
+/** caminho relativo de uma exportação -> absoluto, sem sair da pasta das exportações */
+export function exportPath(rel: string): string {
+    return inside(exportsDir(), rel);
+}
+
+function inside(dir: string, rel: string): string {
+    const root = path.resolve(dir);
     const abs = path.resolve(root, rel);
     if (!abs.startsWith(root + path.sep)) throw new NotFoundError('Arquivo não encontrado', 261214180301);
     return abs;

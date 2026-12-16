@@ -84,6 +84,23 @@ export const zodSchema_cameraOrder = z.object({ ids: z.array(z.number().int().po
 
 export const zodSchema_cameraRemove = z.object({ purgeRecordings: z.boolean().default(false) });
 
+/** 2026.12.16 - gravação manual: começar / parar */
+export const zodSchema_manual = z.object({ action: z.enum(['start', 'stop']) });
+
+/** exportação mais longa aceita (horas): 4 câmeras x 24 h já é muita coisa para um download */
+export const EXPORT_MAX_HOURS = 24;
+/** quanto tempo a exportação pronta fica disponível para baixar (horas) */
+export const EXPORT_TTL_HOURS = 24;
+/** câmeras na mesma exportação (vão num ZIP) */
+export const EXPORT_MAX_CAMERAS = 16;
+
+export const zodSchema_exportCreate = z.object({
+    cameraIds: z.array(z.number().int().positive()).min(1, 'Escolha pelo menos uma câmera').max(EXPORT_MAX_CAMERAS),
+    startAt: z.iso.datetime(),
+    endAt: z.iso.datetime(),
+}).refine(d => new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] })
+    .refine(d => new Date(d.endAt).getTime() - new Date(d.startAt).getTime() <= EXPORT_MAX_HOURS * 3600_000, { message: `No máximo ${EXPORT_MAX_HOURS} horas por exportação`, path: ['endAt'] });
+
 export const zodSchema_onvifProfiles = z.object({ host: z.string().trim().min(1).max(255), port: z.number().int().min(1).max(65535).default(80), user: z.string().max(200).default(''), password: z.string().max(200).default('') });
 
 export const zodSchema_settings = SETTINGS_SCHEMA.partial();

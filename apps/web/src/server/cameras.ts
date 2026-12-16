@@ -28,7 +28,10 @@ export function statusInfo(c: Pick<Camera, 'enabled'>, s: CameraStatus | null): 
     };
 }
 
-const toInfo = (c: Camera & { Status: CameraStatus | null }): CameraInfo => ({
+/** gravação manual aberta (no máximo uma por câmera) */
+const MANUAL_OPEN = { where: { type: 'manual' as const, endAt: null }, select: { startAt: true }, take: 1 };
+
+const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: Date }[] }): CameraInfo => ({
     id: c.id,
     name: c.name,
     enabled: c.enabled,
@@ -37,10 +40,11 @@ const toInfo = (c: Camera & { Status: CameraStatus | null }): CameraInfo => ({
     motionEnabled: c.motionEnabled || c.recordMode === 'events',
     hasSub: !!c.sourceSub,
     status: statusInfo(c, c.Status),
+    manualSince: c.Events?.[0]?.startAt.toISOString() ?? null,
 });
 
 export async function listCameras(auth: AuthInfo): Promise<CameraInfo[]> {
-    const rows = await prisma.camera.findMany({ where: { deletedAt: null }, include: { Status: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
+    const rows = await prisma.camera.findMany({ where: { deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
     return rows.filter(c => canSee(auth, c.id)).map(toInfo);
 }
 
@@ -52,7 +56,7 @@ export async function getVisibleCamera(auth: AuthInfo, id: number) {
 }
 
 export async function getCameraDetail(id: number): Promise<CameraDetail> {
-    const c = await prisma.camera.findFirst({ where: { id, deletedAt: null }, include: { Status: true } });
+    const c = await prisma.camera.findFirst({ where: { id, deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN } });
     if (!c) throw new NotFoundError('Câmera não encontrada', 261214180102);
     let connection: ConnectionValues | null = null;
     try { connection = c.connection ? (JSON.parse(c.connection) as ConnectionValues) : null; } catch { connection = null; }

@@ -15,8 +15,8 @@
 - [ ] Notificações de movimento (Web Push no PWA, Telegram)
 - [ ] PTZ (mover câmeras motorizadas) via ONVIF
 - [ ] Detecção de pessoas/veículos (IA local, opcional)
-- [ ] Assistir várias câmeras sincronizadas na gravação
-- [ ] Exportar um intervalo (juntar vários trechos num arquivo)
+- [x] Assistir várias câmeras sincronizadas na gravação (até 4)
+- [x] Exportar um intervalo (juntar vários trechos num arquivo)
 - [ ] Backup criptografado (senha) e envio para outro lugar (S3, rclone)
 - [ ] Aceleração de hardware configurável pela tela
 - [ ] Inglês na interface (i18n)

@@ -16,6 +16,7 @@ import type { CameraStatusInfo } from '@nvr/shared';
 import { withBase } from '@/lib/basePath';
 import { useAccount, useGuard, useIsAdmin } from './Account';
 import DevCredit from './DevCredit';
+import ExportsTray from './ExportsTray';
 
 // ─── Layout ─────────────────────────────────────────────────────────────────
 
@@ -103,6 +104,7 @@ export function Page({ children, wide, full, admin }: { children: ReactNode, wid
                 {ok ? children : <Spinner />}
             </main>
             {!full && <footer className="hidden justify-center py-4 md:flex"><DevCredit /></footer>}
+            {ok && <ExportsTray />}
             <TabBar />
         </div>
     );
