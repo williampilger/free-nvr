@@ -41,13 +41,17 @@ type Seg = { path: string, startAt: Date, endAt: Date };
  */
 export function concatList(segs: Seg[], start: Date, end: Date, root: string): string {
     const lines: string[] = [];
-    for (const s of segs) {
+    for (const [i, s] of segs.entries()) {
         const abs = path.join(root, s.path).replace(/'/g, "'\\''");
         lines.push(`file '${abs}'`);
+        // cada arquivo termina no fim do intervalo, no próprio fim ou no começo do próximo (o que vier antes):
+        // índice antigo com arquivos "longos demais" não pode repetir trechos
+        const next = segs[i + 1]?.startAt.getTime() ?? Infinity;
+        const fileEnd = Math.min(s.endAt.getTime(), next);
         const inp = (start.getTime() - s.startAt.getTime()) / 1000;
-        const out = (end.getTime() - s.startAt.getTime()) / 1000;
+        const out = (Math.min(end.getTime(), fileEnd) - s.startAt.getTime()) / 1000;
         if (inp > 0) lines.push(`inpoint ${inp.toFixed(3)}`);
-        if (out < (s.endAt.getTime() - s.startAt.getTime()) / 1000) lines.push(`outpoint ${out.toFixed(3)}`);
+        if (Math.min(end.getTime(), next) < s.endAt.getTime()) lines.push(`outpoint ${out.toFixed(3)}`);
     }
     return `${lines.join('\n')}\n`;
 }

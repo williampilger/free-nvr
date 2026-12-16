@@ -30,6 +30,7 @@ import { toggleFullscreen } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
 import { Checkbox, Empty, Modal, Segmented, Spinner, useConfirm } from '@/components/ui';
 import { useDesktop } from '@/components/useMediaQuery';
+import { segmentAt } from '@/lib/segments';
 import PlaybackTile from './PlaybackTile';
 
 const MAX_CAMS = 4;
@@ -106,7 +107,7 @@ export default function RecordingsView() {
     }, [load, isToday, selected.length]);
 
     const segsOf = useCallback((id: number) => data[id]?.segments ?? [], [data]);
-    const segAt = useCallback((id: number, t: number) => segsOf(id).find(s => startOf(s) <= t && t < endOf(s)), [segsOf]);
+    const segAt = useCallback((id: number, t: number) => segmentAt(segsOf(id), t), [segsOf]);
     /** primeiro começo de gravação (de qualquer câmera) depois de t */
     const nextStart = useCallback((t: number) => {
         let best: number | null = null;

@@ -25,6 +25,7 @@ import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
 import { useDesktop } from '@/components/useMediaQuery';
+import { segmentIndexAt } from '@/lib/segments';
 import { Segmented } from '@/components/ui';
 
 const RATES = [1, 2, 4, 8] as const;
@@ -116,7 +117,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     const goLive = useCallback(() => { setLive(true); setCur(null); setGap(null); setPosition(null); }, []);
     const seek = useCallback((t: number) => {
         if (allowLive && t >= Date.now() - 20_000) { goLive(); return; }
-        const idx = segs.findIndex(s => new Date(s.startAt).getTime() <= t && t < new Date(s.endAt).getTime());
+        const idx = segmentIndexAt(segs, t);
         setLive(false);
         setPosition(t);
         if (idx < 0) {

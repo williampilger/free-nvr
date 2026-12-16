@@ -31,6 +31,9 @@ export function desiredStreams(cams: StreamSpec[]): Map<string, string> {
 
 const q = (s: string) => JSON.stringify(s); // string JSON = escalar YAML válido
 
+/** entrada do ffmpeg do go2rtc para câmeras RTSP por UDP (#input=rtsp/udp, ver presets.ts): relógio de chegada */
+export const RTSP_UDP_INPUT = '-fflags nobuffer -flags low_delay -timeout {timeout} -user_agent go2rtc/ffmpeg -use_wallclock_as_timestamps 1 -i {input}';
+
 export function buildYaml(cams: StreamSpec[]): string {
     const lines = [
         '# ─────────────────────────────────────────────────────────────────────────────',
@@ -47,6 +50,11 @@ export function buildYaml(cams: StreamSpec[]): string {
         `  listen: ${q(ENV.GO2RTC_WEBRTC_PORT > 0 ? `:${ENV.GO2RTC_WEBRTC_PORT}` : '')}`,
         'log:',
         '  level: info',
+        // 2026.12.16 - Câmeras RTSP por UDP (Yoosee e outras baratas) mandam o vídeo com a marca de tempo parada: o
+        // ffmpeg que as lê usa o relógio de chegada. Sem isso, cada minuto gravado vira 1 quadro congelado e o
+        // arquivo "dura" horas. Sobrescreve o modelo padrão do go2rtc (o mesmo, + -use_wallclock_as_timestamps).
+        'ffmpeg:',
+        `  ${q('rtsp/udp')}: ${q(RTSP_UDP_INPUT)}`,
     ];
     const streams = desiredStreams(cams);
     // sem câmeras, sem a seção: o go2rtc grava neste arquivo o que chega pela API (PUT /api/streams), e o editor de

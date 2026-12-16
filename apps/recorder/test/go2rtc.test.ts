@@ -13,6 +13,9 @@ describe('go2rtc.yaml', () => {
         expect(y).toMatch(/api:\n {2}listen: "127\.0\.0\.1:\d+"/);
         expect(y).toMatch(/rtsp:\n {2}listen: "127\.0\.0\.1:\d+"/);
     });
+    it('RTSP por UDP usa o relógio de chegada (câmeras com marca de tempo parada)', () => {
+        expect(buildYaml([])).toContain('ffmpeg:\n  "rtsp/udp": "-fflags nobuffer -flags low_delay -timeout {timeout} -user_agent go2rtc/ffmpeg -use_wallclock_as_timestamps 1 -i {input}"');
+    });
     it('sem câmeras, sem a seção streams (o go2rtc precisa poder acrescentar nela pela API)', () => {
         expect(buildYaml([])).not.toContain('streams');
     });

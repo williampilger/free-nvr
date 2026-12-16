@@ -15,6 +15,8 @@ Mudanças relevantes do Free NVR, da mais recente para a mais antiga. Formato in
 - **Mostrar a senha:** todo campo de senha (câmera, login, primeiro acesso, conta, usuários) tem um botão de olho para conferir o que foi digitado.
 
 ### Corrigido
+- **Gravações congeladas no mesmo quadro (Yoosee e câmeras RTSP por UDP):** a câmera manda o vídeo com a marca de tempo parada e o gravador a copiava: cada minuto virava 1 quadro congelado e o arquivo "durava" horas, cobrindo o dia todo na linha do tempo (o player tocava sempre o quadro da manhã; a exportação vinha com horas de duração). Agora a gravação e a leitura por UDP no go2rtc usam o relógio de chegada; o fim de cada arquivo nunca passa da hora em que ele foi escrito; o índice antigo é consertado sozinho quando o gravador sobe; o player e a exportação, havendo sobreposição, usam o arquivo mais recente.
+- **"Testar conexão" avisa quando a câmera manda H.265** (a maioria dos navegadores de computador não mostra) e oferece "Converter para H.264".
 - **REC aceso sem movimento** no modo "gravar só com movimento": agora o REC acende só durante o movimento e os segundos depois (o que realmente fica guardado).
 - **Câmeras que só falam RTSP por UDP (Yoosee e muitas genéricas) não conectavam:** o go2rtc só lê RTSP por TCP. Toda conexão RTSP, de qualquer marca ou endereço manual, agora tem a opção **Transporte do vídeo: TCP (padrão) ou UDP**. Com UDP, o vídeo é lido pelo ffmpeg, sem recodificar. O modelo Yoosee já vem em UDP.
 - **Testar conexão** tenta de novo por UDP quando o RTSP falha por TCP e, se funcionar, oferece **Usar UDP**.

@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 import { MdFullscreen, MdFullscreenExit, MdVideocamOff } from 'react-icons/md';
 import type { CameraInfo, SegmentInfo } from '@nvr/shared';
 import { urls } from '@/api';
+import { segmentAt } from '@/lib/segments';
 
 type PlayState = 'loading' | 'waiting' | 'playing' | 'novideo' | 'error';
 
@@ -53,7 +54,7 @@ const endOf = (s: SegmentInfo) => new Date(s.endAt).getTime();
 
 export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax }: Props) {
     const video = useRef<HTMLVideoElement>(null);
-    const seg = pos === null ? null : segments.find(s => startOf(s) <= pos && pos < endOf(s)) ?? null;
+    const seg = pos === null ? null : segmentAt(segments, pos) ?? null;
     const [state, setState] = useState<PlayState>('loading');
     const [error, setError] = useState<string | null>(null);
     const [slow, setSlow] = useState(false);

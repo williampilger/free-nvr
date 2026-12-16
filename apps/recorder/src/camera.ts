@@ -10,6 +10,10 @@
  *   Arquivos: <gravações>/<id>/<AAAA-MM-DD>/<HH-MM-SS>.mp4, em UTC (sem ambiguidade no horário de verão).
  * ÍNDICE: a cada poucos segundos, os arquivos já fechados entram na tabela segments (início pelo nome, duração pelo
  *   ffprobe). Arquivo que não abre (ffmpeg morto no meio) é apagado.
+ * MARCAS DE TEMPO (2026.12.16): a gravação usa o relógio de chegada dos pacotes (-use_wallclock_as_timestamps), e não
+ *   a marca de tempo da câmera: câmeras baratas mandam a marca parada (a Yoosee: todos os quadros "no mesmo instante")
+ *   e aí cada minuto virava 1 quadro congelado. E o fim de cada arquivo nunca passa da hora em que ele foi escrito
+ *   (mtime): um arquivo com marca de tempo quebrada não pode "durar" horas e cobrir o dia todo na linha do tempo.
  * OLHEIRO (2026.12.16): outro ffmpeg, SEMPRE ligado, lê a imagem secundária (ou a principal) e entrega:
  *   - a foto mais recente (1 por segundo, ~640 px) em <gravações>/<id>/live.jpg, gravada de forma atômica. A web
  *     mostra essa foto NA HORA ao abrir o app: o go2rtc não guarda o último quadro-chave, então quem chega agora
@@ -53,6 +57,16 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const utcDay = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 
 /** "3/2026-12-14/13-05-00.mp4" -> Date (UTC) */
+/**
+ * Fim de um arquivo gravado: início + duração, mas nunca depois da hora em que o arquivo foi escrito pela última vez
+ * (mtime, com 2 s de folga). Marca de tempo quebrada não faz um arquivo de 1 min cobrir horas. Mínimo de 1 s.
+ */
+export function segmentEnd(start: Date, durSeconds: number, mtimeMs: number): Date {
+    const byDur = start.getTime() + durSeconds * 1000;
+    const byMtime = mtimeMs + 2000;
+    return new Date(Math.max(start.getTime() + 1000, Math.min(byDur, byMtime)));
+}
+
 export function segmentStart(rel: string): Date | null {
     const m = /(\d{4})-(\d{2})-(\d{2})[/\\](\d{2})-(\d{2})-(\d{2})\.mp4$/.exec(rel);
     if (!m) return null;
@@ -118,6 +132,7 @@ export class CameraWorker {
         const rows = await prisma.segment.findMany({ where: { cameraId: this.id, startAt: { gte: since } }, select: { path: true, startAt: true }, orderBy: { startAt: 'desc' } });
         for (const r of rows) this.indexed.add(r.path);
         this.lastSegmentAt = rows[0]?.startAt ?? null;
+        await this.repairSegments();
         // movimento que ficou aberto (recorder caiu no meio): fecha. A gravação manual continua (quem para é a pessoa)
         await prisma.event.updateMany({ where: { cameraId: this.id, type: 'motion', endAt: null }, data: { endAt: new Date() } });
         this.apply(this.cfg, true);
@@ -173,7 +188,10 @@ export class CameraWorker {
                 this.ensureDayDirs();
                 const c = this.cfg;
                 const copyVideo = c.transcode === 'copy' && (pr.video === 'h264' || pr.video === 'hevc');
-                const args = ['-hide_banner', '-loglevel', 'warning', '-nostdin', '-fflags', '+genpts', '-rtsp_transport', 'tcp', '-timeout', '10000000'];
+                const args = [
+                    '-hide_banner', '-loglevel', 'warning', '-nostdin', '-fflags', '+genpts+discardcorrupt', '-use_wallclock_as_timestamps', '1',
+                    '-rtsp_transport', 'tcp', '-timeout', '10000000',
+                ];
                 if (!copyVideo) args.push(...ENV.FFMPEG_HWACCEL_ARGS);
                 args.push('-i', input, '-map', '0:v:0');
                 if (c.recordAudio && pr.audio) args.push('-map', '0:a:0', ...(pr.audio === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '64k']));
@@ -186,6 +204,7 @@ export class CameraWorker {
                     if (ENV.FFMPEG_H264_ENCODER === 'libx264') args.push('-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p');
                 }
                 args.push(
+                    '-avoid_negative_ts', 'make_zero',
                     '-f', 'segment', '-segment_time', String(ENV.SEGMENT_SECONDS), '-segment_atclocktime', '1', '-reset_timestamps', '1',
                     '-strftime', '1', '-segment_format', 'mp4', '-segment_format_options', 'movflags=+faststart',
                     path.join(this.dir, '%Y-%m-%d', '%H-%M-%S.mp4'),
@@ -221,6 +240,25 @@ export class CameraWorker {
             this.lastFile = f;
             this.lastSize = size;
         } catch { /* pasta ainda não existe */ }
+    }
+
+    /**
+     * Conserta o índice gravado antes de 2026.12.16: arquivos com marca de tempo quebrada entraram "durando" horas e
+     * cobriam o dia na linha do tempo (o player tocava sempre o mesmo quadro). O fim de cada um passa a ser o menor
+     * entre o fim registrado, a hora em que o arquivo foi escrito e o começo do próximo. Só mexe no que está errado.
+     */
+    private async repairSegments() {
+        const rows = await prisma.segment.findMany({ where: { cameraId: this.id }, select: { id: true, path: true, startAt: true, endAt: true }, orderBy: { startAt: 'asc' } });
+        const fixes: { id: number, endAt: Date }[] = [];
+        for (const [i, r] of rows.entries()) {
+            let limit = rows[i + 1]?.startAt.getTime() ?? Infinity;
+            try { limit = Math.min(limit, fs.statSync(path.join(recordingsDir(), r.path)).mtimeMs + 2000); } catch { /* arquivo já apagado */ }
+            if (r.endAt.getTime() > limit + 1000) fixes.push({ id: r.id, endAt: new Date(Math.max(r.startAt.getTime() + 1000, limit)) });
+        }
+        for (let i = 0; i < fixes.length; i += 200) {
+            await prisma.$transaction(fixes.slice(i, i + 200).map(f => prisma.segment.update({ where: { id: f.id }, data: { endAt: f.endAt } })));
+        }
+        if (fixes.length) LogSystem.warn(261216180102, `${fixes.length} trecho(s) com duração errada no índice foram corrigidos`, { cameraId: this.id });
     }
 
     /** põe no índice os arquivos já fechados. `all`: o ffmpeg parou, então até o mais novo está fechado */
@@ -263,7 +301,10 @@ export class CameraWorker {
             }
             return;
         }
-        const endAt = new Date(start.getTime() + dur * 1000);
+        const endAt = segmentEnd(start, dur, st.mtimeMs);
+        if (endAt.getTime() < start.getTime() + dur * 1000 - 5000) {
+            LogSystem.warn(261216180101, `arquivo com marca de tempo quebrada (diz ${Math.round(dur)} s, foi escrito em ${Math.round((st.mtimeMs - start.getTime()) / 1000)} s): usando a hora do arquivo`, { cameraId: this.id });
+        }
         const c = this.cfg;
         const [hit, manual] = await Promise.all([
             prisma.event.findFirst({
