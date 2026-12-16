@@ -12,6 +12,7 @@ import { toast } from 'react-toastify';
 import API from '@/api';
 import { useAccount } from '@/components/Account';
 import { Field, Input, Notice, guessDeviceName } from '@/components/ui';
+import { withBase } from '@/lib/basePath';
 
 export default function SetupView() {
     const { refresh } = useAccount();
@@ -48,7 +49,7 @@ export default function SetupView() {
     return (
         <div className="panel flex flex-col gap-4 p-5">
             <div className="flex items-center gap-3">
-                <img src="/icon.svg" alt="" width={40} height={40} className="rounded-lg" />
+                <img src={withBase('/icon.svg')} alt="" width={40} height={40} className="rounded-lg" />
                 <div>
                     <h1 className="text-xl font-bold">Bem-vindo ao Free NVR</h1>
                     <p className="text-ink-muted">Primeiro acesso: vamos configurar o sistema.</p>

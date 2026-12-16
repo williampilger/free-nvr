@@ -6,6 +6,7 @@
  */
 import { z } from 'zod';
 import { RECORD_MODES, ROLES, TRANSCODES } from './enums';
+import { RTSP_TRANSPORTS } from './presets';
 import { SETTINGS_SCHEMA } from './settings';
 
 const name = z.string().trim().min(1, 'Informe o nome').max(60, 'Nome muito longo');
@@ -55,6 +56,7 @@ export const zodSchema_connection = z.object({
     url: z.string().trim().max(2000).optional(),
     subUrl: z.string().trim().max(2000).optional(),
     device: z.string().trim().max(200).optional(),
+    transport: z.enum(RTSP_TRANSPORTS).optional(),
 });
 
 export const zodSchema_cameraSave = z.object({

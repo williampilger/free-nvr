@@ -5,7 +5,7 @@
  * 2026.12.14 - Testes do pacote compartilhado: senhas fora dos logs, nomes de stream, ajustes travados pelo .env
  */
 import { describe, expect, it } from 'vitest';
-import { CAMERA_PRESETS, parseStreamName, redactUrl, settingEnvName, settingFromEnv, streamName } from '../src';
+import { CAMERA_PRESETS, buildSources, parseStreamName, presetUsesRtsp, redactUrl, withRtspTransport, settingEnvName, settingFromEnv, streamName } from '../src';
 
 describe('redactUrl', () => {
     it('esconde usuário e senha da URL', () => {
@@ -60,11 +60,24 @@ describe('modelos de câmera', () => {
         const keys = CAMERA_PRESETS.map(p => p.key);
         expect(new Set(keys).size).toBe(keys.length);
     });
-    it('Yoosee: RTSP por UDP via ffmpeg (o go2rtc nativo só fala TCP)', () => {
-        const yoosee = CAMERA_PRESETS.find(p => p.key === 'yoosee')!;
-        const s = yoosee.build({ preset: 'yoosee', host: ' 192.168.0.40 ', port: 554, password: 'a#b@c' });
-        expect(s.main).toBe('ffmpeg:rtsp://admin:a%23b%40c@192.168.0.40/onvif1#input=rtsp/udp');
-        expect(s.sub).toBe('ffmpeg:rtsp://admin:a%23b%40c@192.168.0.40/onvif2#input=rtsp/udp');
-        expect(redactUrl(s.main)).toBe('ffmpeg:rtsp://***@192.168.0.40/onvif1#input=rtsp/udp');
+    it('transporte UDP vale para qualquer fonte rtsp:// (o go2rtc nativo só fala TCP)', () => {
+        const yoosee = buildSources({ preset: 'yoosee', host: ' 192.168.0.40 ', port: 554, password: 'a#b@c' });
+        expect(yoosee.main).toBe('ffmpeg:rtsp://admin:a%23b%40c@192.168.0.40/onvif1#input=rtsp/udp');
+        expect(yoosee.sub).toBe('ffmpeg:rtsp://admin:a%23b%40c@192.168.0.40/onvif2#input=rtsp/udp');
+        expect(redactUrl(yoosee.main)).toBe('ffmpeg:rtsp://***@192.168.0.40/onvif1#input=rtsp/udp');
+        // Yoosee com TCP escolhido à mão: volta ao rtsp:// nativo
+        expect(buildSources({ preset: 'yoosee', host: '10.0.0.9', password: 'x', transport: 'tcp' }).main).toBe('rtsp://admin:x@10.0.0.9/onvif1');
+        // qualquer marca RTSP aceita UDP; o padrão continua TCP
+        expect(buildSources({ preset: 'tapo', host: '10.0.0.5', user: 'u', password: 'p' }).main).toBe('rtsp://u:p@10.0.0.5/stream1');
+        expect(buildSources({ preset: 'tapo', host: '10.0.0.5', user: 'u', password: 'p', transport: 'udp' }).main).toBe('ffmpeg:rtsp://u:p@10.0.0.5/stream1#input=rtsp/udp');
+        expect(buildSources({ preset: 'rtsp', url: 'rtsp://10.0.0.7/live', transport: 'udp' }).sub).toBeNull();
+    });
+    it('transporte não mexe no que não é rtsp://', () => {
+        expect(withRtspTransport('onvif://a:b@10.0.0.2:80', 'udp')).toBe('onvif://a:b@10.0.0.2:80');
+        expect(withRtspTransport('dvrip://a:@10.0.0.2:34567?channel=0', 'udp')).toBe('dvrip://a:@10.0.0.2:34567?channel=0');
+        expect(withRtspTransport('ffmpeg:rtsp://10.0.0.2/x#input=rtsp/udp', 'udp')).toBe('ffmpeg:rtsp://10.0.0.2/x#input=rtsp/udp');
+        expect(presetUsesRtsp({ preset: 'onvif', host: '10.0.0.2' })).toBe(false);
+        expect(presetUsesRtsp({ preset: 'xmeye', host: '10.0.0.2' })).toBe(false);
+        expect(presetUsesRtsp({ preset: 'hikvision', host: '10.0.0.2' })).toBe(true);
     });
 });

@@ -18,8 +18,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdSave } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import {
-    CAMERA_PRESETS, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, TRANSCODE_LABEL, TRANSCODES, presetByKey, redactUrl,
-    type CameraSaveData, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
+    CAMERA_PRESETS, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, RTSP_TRANSPORT_LABEL, RTSP_TRANSPORTS, TRANSCODE_LABEL, TRANSCODES,
+    TRANSPORT_FIELD_LABEL, buildSources, presetByKey, presetUsesRtsp, redactUrl, transportOf, withRtspTransport,
+    type CameraSaveData, type RtspTransport, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
 } from '@nvr/shared';
 import API from '@/api';
 import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, Select, Spinner, useConfirm } from '@/components/ui';
@@ -31,7 +32,7 @@ const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connectio
 
 const withDefaults = (key: string, base: Partial<ConnectionValues> = {}): ConnectionValues => {
     const p = presetByKey(key);
-    return { preset: p.key, port: p.defaults.port ?? null, user: p.defaults.user ?? '', channel: p.defaults.channel ?? null, device: p.defaults.device ?? '', password: '', host: '', url: '', subUrl: '', ...base };
+    return { preset: p.key, port: p.defaults.port ?? null, user: p.defaults.user ?? '', channel: p.defaults.channel ?? null, device: p.defaults.device ?? '', transport: p.defaults.transport ?? 'tcp', password: '', host: '', url: '', subUrl: '', ...base };
 };
 
 export default function CameraEditView({ id }: { id: number | null }) {
@@ -60,14 +61,15 @@ export default function CameraEditView({ id }: { id: number | null }) {
             setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
             const cv = c.connection ? withDefaults(c.connection.preset, c.connection) : withDefaults('custom', { url: c.sourceMain, subUrl: c.sourceSub ?? '' });
             setConn(cv);
-            const built = presetByKey(cv.preset).build(cv);
+            const built = buildSources(cv);
             if (built.main !== c.sourceMain || (built.sub ?? '') !== (c.sourceSub ?? '')) setManual({ main: c.sourceMain, sub: c.sourceSub ?? '' });
             setLoaded(true);
         });
     }, [id, router]);
 
     const preset = presetByKey(conn.preset);
-    const built = useMemo(() => preset.build(conn), [preset, conn]);
+    const built = useMemo(() => buildSources(conn), [conn]);
+    const usesRtsp = useMemo(() => presetUsesRtsp(conn), [conn]);
     const sources = manual ?? { main: built.main, sub: built.sub ?? '' };
     const setF = (p: Partial<typeof form>) => setForm(f => ({ ...f, ...p }));
     const setC = (p: Partial<ConnectionValues>) => { setConn(c => ({ ...c, ...p })); setTest(null); };
@@ -85,6 +87,14 @@ export default function CameraEditView({ id }: { id: number | null }) {
         const r = await API.cameras.test(sources.main, sources.sub || null);
         setTesting(false);
         if (r.success) setTest(r.data);
+    };
+
+    /** o teste achou que só funciona por UDP: aplica sem perder o resultado do teste */
+    const applyUdp = () => {
+        if (manual) setManual({ main: withRtspTransport(manual.main, 'udp'), sub: manual.sub ? withRtspTransport(manual.sub, 'udp') : '' });
+        else setConn(c => ({ ...c, transport: 'udp' }));
+        setTest(t => (t ? { ...t, udpFallback: false } : t));
+        toast.success('Transporte trocado para UDP');
     };
 
     const findProfiles = async () => {
@@ -147,6 +157,11 @@ export default function CameraEditView({ id }: { id: number | null }) {
                             <Select value={conn.preset} onChange={changePreset} options={CAMERA_PRESETS.map(p => ({ value: p.key, label: p.label, group: p.group }))} />
                         </Field>
                         {preset.fields.map(f => <ConnField key={f} f={f} conn={conn} setC={setC} />)}
+                        {usesRtsp && (
+                            <Field label={TRANSPORT_FIELD_LABEL}>
+                                <Select value={transportOf(conn)} onChange={v => setC({ transport: v as RtspTransport })} options={RTSP_TRANSPORTS.map(t => ({ value: t, label: RTSP_TRANSPORT_LABEL[t] }))} />
+                            </Field>
+                        )}
                     </div>
                     {preset.hint && <p className="mt-2 text-[12px] text-ink-faint">{preset.hint}</p>}
 
@@ -190,6 +205,14 @@ export default function CameraEditView({ id }: { id: number | null }) {
                     <div className="mt-3">
                         <button className="btn btn-primary" onClick={() => void runTest()} disabled={testing}><MdNetworkCheck /> {testing ? 'Testando... (até 30 s)' : 'Testar conexão'}</button>
                     </div>
+                    {test?.udpFallback && (
+                        <div className="mt-3">
+                            <Notice kind="warn">
+                                Por TCP a câmera não respondeu; por UDP funcionou (as fotos abaixo são do teste por UDP).{' '}
+                                <button className="btn btn-xs" onClick={applyUdp}>Usar UDP</button>
+                            </Notice>
+                        </div>
+                    )}
                     {test && (
                         <div className="mt-3 grid gap-3 sm:grid-cols-2">
                             <TestBox label="Principal" r={test.main} />

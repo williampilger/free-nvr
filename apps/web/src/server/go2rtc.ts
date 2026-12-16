@@ -79,6 +79,7 @@ function humanError(txt: string): string {
     const t = txt.toLowerCase();
     if (!t) return 'A câmera não mandou imagem';
     if (t.includes('401') || t.includes('unauthorized') || t.includes('auth')) return 'Usuário ou senha incorretos';
+    if (t.includes('transport') || t.includes('461')) return 'A câmera não aceita RTSP por TCP: mude o Transporte para UDP';
     if (t.includes('404') || t.includes('not found')) return 'A câmera respondeu, mas o caminho do vídeo não existe (confira canal/endereço)';
     if (t.includes('connection refused')) return 'A câmera recusou a conexão (porta errada ou protocolo desligado na câmera)';
     if (t.includes('timeout') || t.includes('i/o timeout') || t.includes('deadline')) return 'A câmera não respondeu (IP errado, desligada ou em outra rede)';

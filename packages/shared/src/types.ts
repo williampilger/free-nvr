@@ -93,7 +93,12 @@ export type StreamTestResult = {
     error: string | null;
 };
 
-export type CameraTestResult = { main: StreamTestResult, sub: StreamTestResult | null };
+export type CameraTestResult = {
+    main: StreamTestResult;
+    sub: StreamTestResult | null;
+    /** a fonte RTSP falhou por TCP e funcionou por UDP: os resultados acima são do teste por UDP */
+    udpFallback: boolean;
+};
 
 export type SettingsInfo = { values: Settings, lockedByEnv: SettingKey[] };
 

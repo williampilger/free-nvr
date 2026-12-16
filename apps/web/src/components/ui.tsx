@@ -11,8 +11,9 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
-import { MdClose, MdEvent, MdLogout, MdPerson, MdSettings, MdVideoLibrary, MdVideocam } from 'react-icons/md';
+import { MdClose, MdEvent, MdLogout, MdPerson, MdSettings, MdVideoLibrary, MdVideocam, MdVisibility, MdVisibilityOff } from 'react-icons/md';
 import type { CameraStatusInfo } from '@nvr/shared';
+import { withBase } from '@/lib/basePath';
 import { useAccount, useGuard, useIsAdmin } from './Account';
 import DevCredit from './DevCredit';
 
@@ -23,7 +24,7 @@ export function Brand({ className = '' }: { className?: string }) {
     const { state } = useAccount();
     return (
         <Link href="/" className={`inline-flex min-w-0 items-center gap-2 font-bold tracking-tight text-ink ${className}`}>
-            <img src="/icon.svg" alt="" width={26} height={26} className="shrink-0 rounded-md" />
+            <img src={withBase('/icon.svg')} alt="" width={26} height={26} className="shrink-0 rounded-md" />
             <span className="truncate text-[17px]">{state?.systemName ?? 'Free NVR'}</span>
         </Link>
     );
@@ -188,8 +189,21 @@ export function Field({ label, children, hint, className = '' }: { label: ReactN
 }
 
 type InputProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'value'> & { value: string | number | null | undefined, onChange: (v: string) => void };
-export function Input({ value, onChange, className = '', ...rest }: InputProps) {
-    return <input className={`inp ${className}`} value={value ?? ''} onChange={e => onChange(e.target.value)} {...rest} />;
+export function Input({ value, onChange, className = '', type, ...rest }: InputProps) {
+    const [reveal, setReveal] = useState(false);
+    if (type !== 'password') return <input type={type} className={`inp ${className}`} value={value ?? ''} onChange={e => onChange(e.target.value)} {...rest} />;
+    // senha: botão de olho para conferir o que foi digitado (some com a troca de tela; o navegador não guarda)
+    return (
+        <div className="relative w-full">
+            <input type={reveal ? 'text' : 'password'} className={`inp w-full pr-10 ${className}`} value={value ?? ''} onChange={e => onChange(e.target.value)}
+                autoCapitalize="none" spellCheck={false} {...rest} />
+            <button type="button" className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-lg text-ink-faint hover:text-ink disabled:opacity-50"
+                onClick={() => setReveal(v => !v)} disabled={rest.disabled}
+                aria-label={reveal ? 'Ocultar senha' : 'Mostrar senha'} aria-pressed={reveal} title={reveal ? 'Ocultar senha' : 'Mostrar senha'}>
+                {reveal ? <MdVisibilityOff /> : <MdVisibility />}
+            </button>
+        </div>
+    );
 }
 
 /** número (vazio = null) */

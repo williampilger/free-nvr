@@ -11,9 +11,22 @@
  *
  * ⚠️ Usuário e senha entram na URL: sempre com encodeURIComponent (senha com @, # ou / quebraria a URL).
  * ⚠️ Marca nova: só acrescentar aqui (a tela de câmera monta o formulário a partir dos `fields`).
+ * ⚠️ Use sempre buildSources() (não preset.build direto): é ele que aplica o transporte RTSP escolhido.
+ *
+ * Transporte RTSP: o cliente RTSP do go2rtc só fala TCP, e várias câmeras (Yoosee e muitas genéricas) só entregam
+ * o vídeo por UDP ("nonmatching transport"/"461 Unsupported transport"). Com `transport: 'udp'`, toda fonte rtsp://
+ * de qualquer modelo passa a ser lida pelo ffmpeg (ffmpeg:<url>#input=rtsp/udp: tenta UDP, cai para TCP), sem
+ * recodificar. O padrão continua TCP: conexão nativa do go2rtc, mais leve e com mais recursos.
  */
 
 export type PresetField = 'host' | 'port' | 'user' | 'password' | 'channel' | 'url' | 'subUrl' | 'device';
+
+export const RTSP_TRANSPORTS = ['tcp', 'udp'] as const;
+export type RtspTransport = (typeof RTSP_TRANSPORTS)[number];
+export const RTSP_TRANSPORT_LABEL: Record<RtspTransport, string> = {
+    tcp: 'TCP (padrão)',
+    udp: 'UDP (Yoosee e câmeras que recusam TCP)',
+};
 
 export type ConnectionValues = {
     preset: string;
@@ -25,6 +38,8 @@ export type ConnectionValues = {
     url?: string;
     subUrl?: string;
     device?: string;
+    /** só vale para fontes rtsp:// (ausente = padrão do modelo, senão TCP) */
+    transport?: RtspTransport;
 };
 
 export type CameraPreset = {
@@ -32,7 +47,7 @@ export type CameraPreset = {
     label: string;
     group: 'Descoberta' | 'Marcas' | 'Genérico' | 'Outros';
     fields: PresetField[];
-    defaults: { port?: number, user?: string, channel?: number, device?: string };
+    defaults: { port?: number, user?: string, channel?: number, device?: string, transport?: RtspTransport };
     /** dica curta abaixo do formulário */
     hint?: string;
     build: (v: ConnectionValues) => { main: string, sub: string | null };
@@ -114,15 +129,9 @@ export const CAMERA_PRESETS: CameraPreset[] = [
     },
     {
         key: 'yoosee', label: 'Yoosee', group: 'Marcas',
-        fields: ['host', 'port', 'password'], defaults: { port: 554 },
+        fields: ['host', 'port', 'password'], defaults: { port: 554, transport: 'udp' },
         hint: 'Usuário "admin"; a senha é a do RTSP/NVR, ativada no app Yoosee (Configurações > Segurança / Conexão NVR), não a da conta do app.',
-        // A Yoosee só entrega o RTSP por UDP e o cliente RTSP do go2rtc só fala TCP (a câmera responde "nonmatching
-        // transport" e o teste falha). Por isso o ffmpeg puxa a câmera (#input=rtsp/udp: tenta UDP, cai para TCP) e
-        // repassa ao go2rtc sem recodificar (sem #video, os codecs são copiados).
-        build: v => {
-            const base = `rtsp://admin:${enc(v.password ?? '')}@${hostPort(v, 554)}`;
-            return { main: `ffmpeg:${base}/onvif1#input=rtsp/udp`, sub: `ffmpeg:${base}/onvif2#input=rtsp/udp` };
-        },
+        build: v => ({ main: `rtsp://admin:${enc(v.password ?? '')}@${hostPort(v, 554)}/onvif1`, sub: `rtsp://admin:${enc(v.password ?? '')}@${hostPort(v, 554)}/onvif2` }),
     },
     {
         key: 'foscam', label: 'Foscam', group: 'Marcas',
@@ -174,6 +183,30 @@ export const CAMERA_PRESETS: CameraPreset[] = [
 
 export const presetByKey = (key: string | null | undefined) => CAMERA_PRESETS.find(p => p.key === key) ?? CAMERA_PRESETS.find(p => p.key === 'rtsp')!;
 
+/** fonte RTSP "pura" (a única em que o transporte se aplica) */
+export const isRtspSource = (src: string | null | undefined) => /^rtsps?:\/\//i.test((src ?? '').trim());
+
+/** aplica o transporte a uma fonte: UDP em rtsp:// vira ffmpeg:...#input=rtsp/udp; o resto fica como está */
+export function withRtspTransport(src: string, transport: RtspTransport): string {
+    return transport === 'udp' && isRtspSource(src) ? `ffmpeg:${src.trim()}#input=rtsp/udp` : src;
+}
+
+/** transporte efetivo da conexão: o escolhido, senão o padrão do modelo, senão TCP */
+export const transportOf = (v: ConnectionValues): RtspTransport => v.transport ?? presetByKey(v.preset).defaults.transport ?? 'tcp';
+
+/** o modelo gera fontes RTSP (a tela mostra a escolha de transporte) */
+export function presetUsesRtsp(v: ConnectionValues): boolean {
+    const b = presetByKey(v.preset).build(v);
+    return isRtspSource(b.main) || isRtspSource(b.sub);
+}
+
+/** Fontes finais do go2rtc para a conexão (modelo + transporte). Use sempre esta, não preset.build. */
+export function buildSources(v: ConnectionValues): { main: string, sub: string | null } {
+    const b = presetByKey(v.preset).build(v);
+    const t = transportOf(v);
+    return { main: withRtspTransport(b.main, t), sub: b.sub ? withRtspTransport(b.sub, t) : null };
+}
+
 export const PRESET_FIELD_LABEL: Record<PresetField, string> = {
     host: 'IP ou endereço da câmera',
     port: 'Porta',
@@ -184,6 +217,7 @@ export const PRESET_FIELD_LABEL: Record<PresetField, string> = {
     subUrl: 'Endereço secundário (opcional, baixa resolução)',
     device: 'Dispositivo',
 };
+export const TRANSPORT_FIELD_LABEL = 'Transporte do vídeo (RTSP)';
 
 /** Tira usuário e senha de uma URL para mostrar na tela / logar */
 export function redactUrl(src: string): string {
