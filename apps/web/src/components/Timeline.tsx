@@ -9,7 +9,8 @@
  *    ponto do mouse; arrastar desloca a régua. No modo recorte, arrastar marca o trecho a exportar.
  *  - "app" (celular): agulha FIXA no meio; arrastar a régua escolhe o horário (solta = vai), pinça aproxima/afasta,
  *    tocar num ponto vai direto para ele.
- * Uma linha por câmera: azul = gravado, laranja = movimento, vermelho = gravação manual (protegida).
+ * Uma linha por câmera: azul = gravado, cinza-azulado = gravado pela imagem secundária (a principal faltou),
+ * laranja = movimento, vermelho = gravação manual (protegida).
  * Trechos vizinhos (folga < 5 s) viram um bloco só: um dia de gravação contínua são ~1440 arquivos.
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
@@ -123,7 +124,9 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
     const rowBlocks = useMemo(() => rows.map(r => ({
         id: r.id,
         label: r.label,
-        rec: merge(r.segments.map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })), 5000),
+        rec: merge(r.segments.filter(s => s.quality !== 'sub').map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })), 5000),
+        // secundária: só o que a principal não cobre (desenhada por baixo da principal)
+        sub: merge(r.segments.filter(s => s.quality === 'sub').map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })), 5000),
         manual: merge([
             ...r.segments.filter(s => s.keep).map(s => ({ s: new Date(s.startAt).getTime(), e: new Date(s.endAt).getTime() })),
             ...r.events.filter(e => e.type === 'manual').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })),
@@ -243,6 +246,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 <div className="flex flex-col gap-px py-1">
                     {rowBlocks.map(r => (
                         <div key={r.id} className={`relative ${rowH}`}>
+                            {r.sub.filter(inView).map(b => <div key={`s${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-sub" style={blockStyle(b)} />)}
                             {r.rec.filter(inView).map(b => <div key={`r${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-rec" style={blockStyle(b)} />)}
                             {r.motion.filter(inView).map(b => <div key={`m${b.s}`} className="absolute bottom-0.5 h-1/3 rounded-[2px] bg-tl-motion" style={blockStyle(b)} />)}
                             {r.manual.filter(inView).map(b => <div key={`k${b.s}`} className="absolute top-0.5 h-1/3 rounded-[2px] bg-tl-manual" style={blockStyle(b)} />)}
@@ -280,6 +284,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
             </div>
             <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-ink-faint">
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-rec" /> Gravado</span>
+                <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-sub" /> Gravado pela secundária</span>
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-motion" /> Movimento</span>
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-manual" /> Manual (protegida)</span>
                 {app ? <span>Arraste para escolher o horário · pinça para aproximar</span> : <span>{selecting ? 'Arraste para marcar o trecho' : 'Clique para ir · roda do mouse aproxima · arraste para deslocar'}</span>}

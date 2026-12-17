@@ -18,7 +18,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdSave } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import {
-    CAMERA_PRESETS, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, RTSP_TRANSPORT_LABEL, RTSP_TRANSPORTS, TRANSCODE_LABEL, TRANSCODES,
+    CAMERA_PRESETS, STREAM_MODE_HINT, STREAM_MODE_LABEL, STREAM_MODES, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, RTSP_TRANSPORT_LABEL, RTSP_TRANSPORTS, TRANSCODE_LABEL, TRANSCODES,
     TRANSPORT_FIELD_LABEL, buildSources, presetByKey, presetUsesRtsp, redactUrl, transportOf, withRtspTransport,
     type CameraSaveData, type RtspTransport, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
 } from '@nvr/shared';
@@ -26,7 +26,7 @@ import API from '@/api';
 import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, Select, Spinner, useConfirm } from '@/components/ui';
 
 const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connection'> = {
-    name: '', enabled: true, recordMode: 'continuous', recordAudio: true, transcode: 'copy', retentionDays: null,
+    name: '', enabled: true, recordMode: 'continuous', recordAudio: true, transcode: 'copy', streamMode: 'standard', retentionDays: null,
     motionEnabled: true, motionSensitivity: 50, preSeconds: 5, postSeconds: 10,
 };
 
@@ -58,7 +58,7 @@ export default function CameraEditView({ id }: { id: number | null }) {
         void API.cameras.get(id).then(r => {
             if (!r.success) { router.replace('/config/cameras'); return; }
             const c = r.data.camera;
-            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
+            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
             const cv = c.connection ? withDefaults(c.connection.preset, c.connection) : withDefaults('custom', { url: c.sourceMain, subUrl: c.sourceSub ?? '' });
             setConn(cv);
             const built = buildSources(cv);
@@ -71,6 +71,8 @@ export default function CameraEditView({ id }: { id: number | null }) {
     const built = useMemo(() => buildSources(conn), [conn]);
     const usesRtsp = useMemo(() => presetUsesRtsp(conn), [conn]);
     const sources = manual ?? { main: built.main, sub: built.sub ?? '' };
+    /** a câmera tem imagem secundária própria (o modo das imagens só faz sentido com ela) */
+    const hasSubSource = !!sources.sub.trim();
     const setF = (p: Partial<typeof form>) => setForm(f => ({ ...f, ...p }));
     const setC = (p: Partial<ConnectionValues>) => { setConn(c => ({ ...c, ...p })); setTest(null); };
     const changePreset = (key: string) => {
@@ -252,6 +254,14 @@ export default function CameraEditView({ id }: { id: number | null }) {
                             <Field label="Guardar por (dias)" hint="Vazio = o padrão do sistema"><NumberInput value={form.retentionDays} onChange={v => setF({ retentionDays: v })} min={1} max={3650} placeholder="padrão" /></Field>
                             <Field label="Vídeo"><Select value={form.transcode} onChange={v => setF({ transcode: v })} options={TRANSCODES.map(t => ({ value: t, label: TRANSCODE_LABEL[t] }))} /></Field>
                             <Checkbox checked={form.recordAudio} onChange={v => setF({ recordAudio: v })} label="Gravar o áudio (se a câmera tiver)" />
+                        </div>
+                    )}
+                    {hasSubSource && (
+                        <div className="mt-3">
+                            <Field label="Imagem principal e secundária" hint={STREAM_MODE_HINT[form.streamMode]}>
+                                <Select value={form.streamMode} onChange={v => setF({ streamMode: v })} options={STREAM_MODES.map(m => ({ value: m, label: STREAM_MODE_LABEL[m] }))} />
+                            </Field>
+                            <p className="mt-1 text-xs text-ink-faint">Em qualquer modo a gravação é uma só e nunca espera: se a imagem preferida não estiver chegando, grava a outra (marcada como baixa definição) e volta assim que ela chegar.</p>
                         </div>
                     )}
                 </Card>

@@ -4,19 +4,24 @@
  *
  * 2026.12.16 - Qual arquivo gravado cobre o horário t
  *
- * Em caso de sobreposição, vale o que começou por ÚLTIMO: um arquivo com marca de tempo quebrada (índice antigo)
- * podia "durar" horas e, pegando o primeiro, o player tocava sempre ele (o mesmo quadro da manhã o dia inteiro).
+ * Em caso de sobreposição:
+ *  - a imagem principal ganha da secundária (a secundária só sobra onde a principal faltou, mas na troca os dois
+ *    arquivos se sobrepõem por alguns segundos);
+ *  - entre os da mesma imagem, vale o que começou por ÚLTIMO (índice antigo com arquivo "durando" horas).
  * `segs` em ordem de início.
  */
-type Seg = { startAt: string, endAt: string };
+type Seg = { startAt: string, endAt: string, quality?: 'main' | 'sub' };
 
 export function segmentIndexAt(segs: Seg[], t: number): number {
+    let sub = -1;
     for (let i = segs.length - 1; i >= 0; i--) {
         const s = new Date(segs[i].startAt).getTime();
         if (s > t) continue;
-        if (t < new Date(segs[i].endAt).getTime()) return i;
+        if (t >= new Date(segs[i].endAt).getTime()) continue;
+        if (segs[i].quality !== 'sub') return i;
+        if (sub < 0) sub = i;
     }
-    return -1;
+    return sub;
 }
 
 export function segmentAt<T extends Seg>(segs: T[], t: number): T | undefined {

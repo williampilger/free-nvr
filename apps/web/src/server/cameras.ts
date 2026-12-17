@@ -67,6 +67,7 @@ export async function getCameraDetail(id: number): Promise<CameraDetail> {
         connection,
         recordAudio: c.recordAudio,
         transcode: c.transcode,
+        streamMode: c.streamMode,
         retentionDays: c.retentionDays,
         motionSensitivity: c.motionSensitivity,
         preSeconds: c.preSeconds,
@@ -83,6 +84,7 @@ const toData = (d: CameraSaveData) => ({
     recordMode: d.recordMode,
     recordAudio: d.recordAudio,
     transcode: d.transcode,
+    streamMode: d.streamMode,
     retentionDays: d.retentionDays ?? null,
     // gravar só com movimento exige detectar movimento
     motionEnabled: d.motionEnabled || d.recordMode === 'events',

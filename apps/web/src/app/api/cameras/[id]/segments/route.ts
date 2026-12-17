@@ -20,7 +20,7 @@ export const GET = route<{ id: string }>({}, async ({ req, params, auth }) => {
         prisma.segment.findMany({ where: { cameraId: c.id, startAt: { lt: to }, endAt: { gt: from } }, orderBy: { startAt: 'asc' } }),
         prisma.event.findMany({ where: { cameraId: c.id, startAt: { lt: to }, OR: [{ endAt: null }, { endAt: { gt: from } }] }, orderBy: { startAt: 'asc' } }),
     ]);
-    const segments: SegmentInfo[] = segs.map(s => ({ id: s.id, startAt: s.startAt.toISOString(), endAt: s.endAt.toISOString(), sizeBytes: s.sizeBytes, hasMotion: s.hasMotion, keep: s.keep }));
+    const segments: SegmentInfo[] = segs.map(s => ({ id: s.id, startAt: s.startAt.toISOString(), endAt: s.endAt.toISOString(), sizeBytes: s.sizeBytes, hasMotion: s.hasMotion, keep: s.keep, quality: s.quality === 'sub' ? 'sub' : 'main' }));
     const events: EventInfo[] = evs.map(e => ({ id: e.id, cameraId: c.id, cameraName: c.name, type: e.type, startAt: e.startAt.toISOString(), endAt: e.endAt?.toISOString() ?? null, score: e.score, hasSnapshot: !!e.snapshot }));
     return { segments, events };
 });

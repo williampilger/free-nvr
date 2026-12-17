@@ -42,6 +42,16 @@ enum Transcode {
   h264
 }
 
+/// 2026.12.16 - Como a câmera usa as duas imagens (ver StreamMode em @nvr/shared)
+enum StreamMode {
+  /// detecção pela secundária; grava a secundária e chama a principal quando precisa (movimento / gravar sempre)
+  standard
+  /// detecção e gravação pela principal; a secundária só se a principal falhar
+  main_priority
+  /// as duas abertas: detecção pela secundária, gravação pela principal; a secundária grava se a principal falhar
+  dual
+}
+
 enum EventType {
   motion
   /// gravação manual (botão Gravar do ao vivo): os trechos dentro dela ficam protegidos da limpeza
@@ -130,6 +140,7 @@ model Camera {
   recordMode        RecordMode @default(continuous) @map("record_mode")
   recordAudio       Boolean    @default(true) @map("record_audio")
   transcode         Transcode  @default(copy)
+  streamMode        StreamMode @default(standard) @map("stream_mode")
   /// null = padrão do sistema (Setting retentionDays)
   retentionDays     Int?       @map("retention_days")
   motionEnabled     Boolean    @default(true) @map("motion_enabled")
@@ -181,6 +192,8 @@ model Segment {
   hasMotion Boolean  @default(false) @map("has_motion")
   /// protegido (dentro de uma gravação manual): a limpeza não apaga
   keep      Boolean  @default(false)
+  /// de qual imagem veio: main (principal) | sub (secundária, gravada enquanto a principal não estava disponível)
+  quality   String   @default("main")
 
   Camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
 

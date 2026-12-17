@@ -163,11 +163,11 @@ export function Notice({ kind = 'info', children }: { kind?: 'info' | 'warn' | '
 // ─── Situação da câmera ─────────────────────────────────────────────────────
 
 export const STATE_LABEL: Record<CameraStatusInfo['state'], string> = {
-    online: 'Funcionando', connecting: 'Conectando...', error: 'Com problema', idle: 'Só ao vivo', disabled: 'Desligada',
+    online: 'Funcionando', degraded: 'Usando a imagem de reserva', connecting: 'Conectando...', error: 'Com problema', idle: 'Só ao vivo', disabled: 'Desligada',
 };
 
 export function StatusBadge({ status, compact }: { status: CameraStatusInfo, compact?: boolean }) {
-    const color = { online: 'bg-ok', connecting: 'bg-warn', error: 'bg-danger', idle: 'bg-info', disabled: 'bg-ink-faint' }[status.state];
+    const color = { online: 'bg-ok', degraded: 'bg-warn', connecting: 'bg-warn', error: 'bg-danger', idle: 'bg-info', disabled: 'bg-ink-faint' }[status.state];
     return (
         <span className="chip" title={status.error ?? STATE_LABEL[status.state]}>
             <span className={`size-2 rounded-full ${color}`} />

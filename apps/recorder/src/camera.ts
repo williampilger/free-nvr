@@ -4,10 +4,18 @@
  *
  * 2026.12.14 - Uma câmera no recorder: gravação, índice dos arquivos e detecção de movimento
  *
- * GRAVAÇÃO: um ffmpeg lê a imagem principal pela RTSP do go2rtc (a câmera tem UMA conexão só, o go2rtc reparte) e
- *   grava arquivos MP4 de NVR_SEGMENT_SECONDS, cortados no relógio (12:00:00, 12:01:00...), sem recodificar o vídeo.
- *   Áudio: AAC é copiado; G.711 e outros viram AAC (o MP4 não aceita G.711; converter áudio custa quase nada).
- *   Arquivos: <gravações>/<id>/<AAAA-MM-DD>/<HH-MM-SS>.mp4, em UTC (sem ambiguidade no horário de verão).
+ * GRAVAÇÃO (2026.12.17): UMA gravação por câmera, sem NENHUM buraco enquanto houver alguma imagem. Dois gravadores
+ *   (stream-recorder.ts), um por imagem:
+ *   - a secundária grava SEMPRE que é preciso gravar: é a rede de segurança, já gravando no instante em que a
+ *     principal falha (ligar só depois de perceber a falha deixaria segundos sem imagem);
+ *   - a principal grava quando é preciso alta definição (ver wantsMain);
+ *   - o que a principal cobriu é apagado da secundária assim que os dois arquivos fecham (pruneCoveredSub): na
+ *     linha do tempo fica uma gravação só, e a secundária aparece apenas onde a principal faltou;
+ *   - gravador que fica sem crescer é reconectado (a outra imagem continua gravando).
+ *   Modos (streamMode): standard = detecção pela secundária, principal só quando precisa (movimento no modo "só com
+ *   movimento", sempre no "gravar sempre"); main_priority = tudo pela principal, secundária de reserva; dual = as duas
+ *   abertas, detecção na secundária, gravação na principal. Sem secundária própria: só a principal.
+ *   Arquivos de 1 min cortados no relógio, sem recodificar; áudio G.711 vira AAC. Em UTC.
  * ÍNDICE: a cada poucos segundos, os arquivos já fechados entram na tabela segments (início pelo nome, duração pelo
  *   ffprobe). Arquivo que não abre (ffmpeg morto no meio) é apagado.
  * MARCAS DE TEMPO (2026.12.16): a gravação usa o relógio de chegada dos pacotes (-use_wallclock_as_timestamps), e não
@@ -20,7 +28,8 @@
  *     esperaria o próximo (segundos, em câmeras como a Yoosee);
  *   - os quadros pequenos em cinza para o MotionDetector (só usados quando a detecção está ligada).
  *   Ficar sempre ligado também mantém a conexão secundária com a câmera aberta: a grade do ao vivo não reconecta.
- * MOVIMENTO: cada movimento vira um evento, com uma foto (go2rtc) em <gravações>/<id>/events/<evento>.jpg.
+ * MOVIMENTO: cada movimento vira um evento, com a foto do olheiro em <gravações>/<id>/events/<evento>.jpg.
+ *   O olheiro lê a imagem preferida do modo e, se ela parar, a outra (e tenta voltar a cada 2 min).
  *   No modo "events", os trechos sem movimento são apagados depois (retention.ts).
  * MANUAL (2026.12.16): o botão Gravar do ao vivo abre um evento "manual". Enquanto ele está aberto a gravação roda
  *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
@@ -28,12 +37,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, recordingsDir } from '@nvr/db';
-import { liveSnapshotRel, streamName, type RecordMode, type Transcode } from '@nvr/shared';
+import { liveSnapshotRel, streamName, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
 import ENV, { go2rtcRtsp } from './env';
-import { fileDuration, lastLine, probe, Supervised } from './ffmpeg';
-import { snapshot } from './go2rtc';
+import { fileDuration, lastLine, Supervised } from './ffmpeg';
 import LogSystem from './log';
 import { MOTION_FRAME_BYTES, MOTION_H, MOTION_W, MotionDetector, type MotionChange } from './motion';
+import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
+import { coveredBy } from './timeline';
 
 export type CamConfig = {
     id: number;
@@ -43,6 +53,7 @@ export type CamConfig = {
     recordMode: RecordMode;
     recordAudio: boolean;
     transcode: Transcode;
+    streamMode: StreamMode;
     motionEnabled: boolean;
     motionSensitivity: number;
     preSeconds: number;
@@ -51,12 +62,13 @@ export type CamConfig = {
     manual: boolean;
 };
 
-export type CamStatus = { state: 'online' | 'connecting' | 'error' | 'idle', recording: boolean, motion: boolean, error: string | null, lastSegmentAt: Date | null };
+/** degraded: funcionando com a imagem de reserva (a mensagem diz qual e desde quando) */
+export type CamStatus = { state: 'online' | 'connecting' | 'error' | 'idle' | 'degraded', recording: boolean, motion: boolean, error: string | null, lastSegmentAt: Date | null };
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const utcDay = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
-
-/** "3/2026-12-14/13-05-00.mp4" -> Date (UTC) */
+/** a câmera tem secundária própria (sem ela, "_sub" é a principal repassada: não serve de reserva) */
+export const hasOwnSub = (c: CamConfig) => !!c.sourceSub;
+/** imagem preferida para a detecção de movimento */
+export const watchPreferred = (c: CamConfig): Quality => (hasOwnSub(c) && c.streamMode !== 'main_priority' ? 'sub' : 'main');
 /**
  * Fim de um arquivo gravado: início + duração, mas nunca depois da hora em que o arquivo foi escrito pela última vez
  * (mtime, com 2 s de folga). Marca de tempo quebrada não faz um arquivo de 1 min cobrir horas. Mínimo de 1 s.
@@ -67,23 +79,25 @@ export function segmentEnd(start: Date, durSeconds: number, mtimeMs: number): Da
     return new Date(Math.max(start.getTime() + 1000, Math.min(byDur, byMtime)));
 }
 
+/** "3/2026-12-14/13-05-00.mp4" (ou ".sd.mp4", secundária) -> Date (UTC) */
 export function segmentStart(rel: string): Date | null {
-    const m = /(\d{4})-(\d{2})-(\d{2})[/\\](\d{2})-(\d{2})-(\d{2})\.mp4$/.exec(rel);
+    const m = /(\d{4})-(\d{2})-(\d{2})[/\\](\d{2})-(\d{2})-(\d{2})(?:\.sd)?\.mp4$/.exec(rel);
     if (!m) return null;
     return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
 }
 
-/** o ffmpeg da gravação só reinicia quando muda o que ele grava (o modo só muda o que a limpeza guarda) */
-export const recordKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.recordAudio, c.transcode]);
+/** os gravadores só são refeitos quando muda o que eles gravam */
+export const recordKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub, c.recordAudio, c.transcode]);
 /** grava: modo diferente de "não gravar", ou gravação manual em andamento */
 export const records = (c: CamConfig) => c.recordMode !== 'off' || c.manual;
 /** o olheiro só reinicia quando muda a fonte que ele lê */
-export const watcherKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub]);
+export const watcherKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub, c.streamMode]);
 export const motionKey = (c: CamConfig) => JSON.stringify([c.recordMode, c.motionEnabled, c.motionSensitivity, c.postSeconds]);
 /** no modo "events" a detecção é obrigatória */
 export const needsMotion = (c: CamConfig) => c.motionEnabled || c.recordMode === 'events';
 
 export const LIVE_SNAPSHOT_WIDTH = 640;
+
 
 /**
  * Argumentos do ffmpeg do olheiro: uma leitura da câmera, duas saídas
@@ -100,16 +114,16 @@ export function watcherArgs(input: string, motionFps: number, jpgPath: string): 
 }
 
 export class CameraWorker {
-    private rec: Supervised | null = null;
+    private recMain: StreamRecorder | null = null;
+    private recSub: StreamRecorder | null = null;
     /** olheiro: foto ao vivo + quadros da detecção (sempre ligado) */
     private mot: Supervised | null = null;
+    /** imagem que o olheiro está lendo agora, e desde quando */
+    private watchQuality: Quality = 'sub';
+    private watchSince = 0;
     private detector: MotionDetector | null = null;
     private frameBuf: Buffer = Buffer.alloc(0);
     private lastFrameAt = 0;
-    private lastGrowthAt = 0;
-    private lastSize = -1;
-    private lastFile = '';
-    private recError: string | null = null;
     private motError: string | null = null;
     private activeEvent: { id: number, startAt: Date } | null = null;
     /** caminhos (relativos) já no índice */
@@ -117,13 +131,19 @@ export class CameraWorker {
     private indexing = false;
     private lastSegmentAt: Date | null = null;
     private keys = { rec: '', watch: '', mot: '' };
+    private timer: ReturnType<typeof setInterval> | undefined;
+    /** desde quando a principal deveria estar gravando e não está (para a mensagem) */
+    private mainDownSince = 0;
+    /** desde quando é preciso gravar (carência para "conectando") */
+    private recWantedSince = 0;
+    private controlling = false;
     status: CamStatus = { state: 'connecting', recording: false, motion: false, error: null, lastSegmentAt: null };
 
     constructor(public cfg: CamConfig) { }
 
     get id() { return this.cfg.id; }
-    /** o ffmpeg da gravação está rodando (o arquivo mais novo ainda está aberto) */
-    get isRecording() { return !!this.rec?.running; }
+    /** algum gravador está rodando (o arquivo mais novo ainda está aberto) */
+    get isRecording() { return !!(this.recMain?.running || this.recSub?.running); }
     private get dir() { return path.join(recordingsDir(), String(this.cfg.id)); }
 
     async init() {
@@ -136,19 +156,22 @@ export class CameraWorker {
         // movimento que ficou aberto (recorder caiu no meio): fecha. A gravação manual continua (quem para é a pessoa)
         await prisma.event.updateMany({ where: { cameraId: this.id, type: 'motion', endAt: null }, data: { endAt: new Date() } });
         this.apply(this.cfg, true);
+        // a decisão de qual imagem grava é a cada segundo: troca rápida, sem depender do tick de 5 s
+        this.timer = setInterval(() => void this.control(), 1000);
     }
 
-    /** aplica uma configuração nova, reiniciando só o que mudou */
+    /** aplica uma configuração nova, refazendo só o que mudou */
     apply(cfg: CamConfig, first = false) {
         this.cfg = cfg;
-        const rk = records(cfg) ? recordKey(cfg) : '';
+        const rk = recordKey(cfg);
         const wk = watcherKey(cfg);
         const mk = needsMotion(cfg) ? motionKey(cfg) : '';
         if (first || rk !== this.keys.rec) {
             this.keys.rec = rk;
-            void this.rec?.stop();
-            this.rec = rk ? this.makeRecorder() : null;
-            this.rec?.start();
+            void this.recMain?.stop();
+            void this.recSub?.stop();
+            this.recMain = this.makeRecorder('main');
+            this.recSub = hasOwnSub(cfg) ? this.makeRecorder('sub') : null;
         }
         if (first || mk !== this.keys.mot || wk !== this.keys.watch) {
             this.keys.mot = mk;
@@ -157,89 +180,93 @@ export class CameraWorker {
         }
         if (first || wk !== this.keys.watch) {
             this.keys.watch = wk;
-            void this.mot?.stop();
-            this.mot = this.makeWatcher();
-            this.mot.start();
+            this.startWatcher(watchPreferred(cfg));
         }
+        void this.control();
     }
 
     async stop() {
-        await Promise.all([this.rec?.stop(), this.mot?.stop()]);
-        this.rec = null;
+        clearInterval(this.timer);
+        await Promise.all([this.recMain?.stop(), this.recSub?.stop(), this.mot?.stop()]);
+        this.recMain = null;
+        this.recSub = null;
         this.mot = null;
         await this.endMotion(this.detector?.flush() ?? null);
         await this.indexSegments(true);
     }
 
-    // ─── Gravação ───────────────────────────────────────────────────────────
+    // ─── Gravação: qual imagem grava ────────────────────────────────────────
 
-    private ensureDayDirs() {
-        // o ffmpeg não cria pastas: a de hoje e a de daqui a 2 h (virada do dia em UTC) já ficam prontas
-        for (const d of [new Date(), new Date(Date.now() + 2 * 3600_000)]) fs.mkdirSync(path.join(this.dir, utcDay(d)), { recursive: true });
-    }
-
-    private makeRecorder() {
-        const input = go2rtcRtsp(streamName(this.id));
-        return new Supervised({
-            name: `rec${this.id}`,
-            env: { TZ: 'UTC' },
-            args: async () => {
-                const pr = await probe(input).catch(e => { throw new Error(`Sem imagem da câmera: ${(e as Error).message}`); });
-                this.ensureDayDirs();
-                const c = this.cfg;
-                const copyVideo = c.transcode === 'copy' && (pr.video === 'h264' || pr.video === 'hevc');
-                const args = [
-                    '-hide_banner', '-loglevel', 'warning', '-nostdin', '-fflags', '+genpts+discardcorrupt', '-use_wallclock_as_timestamps', '1',
-                    '-rtsp_transport', 'tcp', '-timeout', '10000000',
-                ];
-                if (!copyVideo) args.push(...ENV.FFMPEG_HWACCEL_ARGS);
-                args.push('-i', input, '-map', '0:v:0');
-                if (c.recordAudio && pr.audio) args.push('-map', '0:a:0', ...(pr.audio === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '64k']));
-                else args.push('-an');
-                if (copyVideo) {
-                    args.push('-c:v', 'copy');
-                    if (pr.video === 'hevc') args.push('-tag:v', 'hvc1'); // Safari só toca H.265 em MP4 com a tag hvc1
-                } else {
-                    args.push('-c:v', ENV.FFMPEG_H264_ENCODER);
-                    if (ENV.FFMPEG_H264_ENCODER === 'libx264') args.push('-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p');
-                }
-                args.push(
-                    '-avoid_negative_ts', 'make_zero',
-                    '-f', 'segment', '-segment_time', String(ENV.SEGMENT_SECONDS), '-segment_atclocktime', '1', '-reset_timestamps', '1',
-                    '-strftime', '1', '-segment_format', 'mp4', '-segment_format_options', 'movflags=+faststart',
-                    path.join(this.dir, '%Y-%m-%d', '%H-%M-%S.mp4'),
-                );
-                LogSystem.debug(261214120101, `gravação: vídeo ${pr.video} ${pr.width}x${pr.height} (${copyVideo ? 'cópia' : 'convertendo para H.264'}), áudio ${c.recordAudio ? (pr.audio ?? 'nenhum') : 'desligado'}`, { cameraId: this.id });
-                return args;
-            },
-            onStart: () => { this.recError = null; },
-            onError: msg => {
-                this.recError = msg;
-                LogSystem.warn(261214120102, `gravação: ${msg}`, { cameraId: this.id });
-            },
-            onExit: (code, tail) => {
-                if (code !== 0 && code !== 255) {
-                    this.recError = lastLine(tail) || `ffmpeg saiu (código ${code})`;
-                    LogSystem.warn(261214120103, `gravação parou (código ${code}): ${tail}`, { cameraId: this.id });
-                }
-                void this.indexSegments(true);
-            },
+    private makeRecorder(quality: Quality) {
+        return new StreamRecorder({
+            cameraId: this.id,
+            quality,
+            dir: this.dir,
+            input: go2rtcRtsp(streamName(this.id, quality === 'sub')),
+            settings: () => ({ recordAudio: this.cfg.recordAudio, transcode: this.cfg.transcode }),
+            onClosed: () => void this.indexSegments(),
         });
     }
 
-    /** arquivo sendo gravado agora (o mais novo da pasta de hoje) cresceu desde a última olhada? */
-    private checkGrowth() {
-        if (!this.rec?.running) return;
+    /** é preciso gravar alguma coisa agora */
+    private wantsRecording() {
+        return records(this.cfg);
+    }
+
+    /**
+     * É preciso a imagem principal agora. No modo standard, a principal só é chamada quando a gravação importa em alta
+     * definição: gravar sempre, gravação manual, ou movimento acontecendo (o detector já inclui os segundos depois).
+     */
+    private wantsMain() {
+        const c = this.cfg;
+        if (!this.wantsRecording()) return false;
+        if (!hasOwnSub(c) || c.streamMode !== 'standard') return true;
+        return c.recordMode === 'continuous' || c.manual || this.status.motion;
+    }
+
+    /**
+     * A cada segundo: secundária gravando sempre que é preciso gravar; principal quando é pedida; travados
+     * (rodando sem crescer) reconectados. Sem secundária própria, a principal grava sempre que é preciso gravar.
+     */
+    async control() {
+        if (this.controlling) return;
+        this.controlling = true;
         try {
-            const day = path.join(this.dir, utcDay(new Date()));
-            const files = fs.readdirSync(day).filter(f => f.endsWith('.mp4')).sort();
-            const f = files.at(-1);
-            if (!f) return;
-            const size = fs.statSync(path.join(day, f)).size;
-            if (f !== this.lastFile || size !== this.lastSize) this.lastGrowthAt = Date.now();
-            this.lastFile = f;
-            this.lastSize = size;
-        } catch { /* pasta ainda não existe */ }
+            const now = Date.now();
+            const main = this.recMain;
+            const sub = this.recSub;
+            main?.poll(now);
+            sub?.poll(now);
+            const wantRec = this.wantsRecording();
+            const wantMain = this.wantsMain();
+            if (wantRec && !this.recWantedSince) this.recWantedSince = now;
+            if (!wantRec) this.recWantedSince = 0;
+
+            const mainOk = !!main?.healthy(now);
+
+            // secundária: rede de segurança, sempre que é preciso gravar
+            if (sub) {
+                if (wantRec) sub.start();
+                else await sub.stop();
+            }
+            // principal: quando é pedida
+            if (main) {
+                if (wantMain) main.start();
+                else await main.stop();
+            }
+            // travados
+            if (main?.stalled(now)) await main.restart('nenhum dado novo há 20 s');
+            if (sub?.stalled(now)) await sub.restart('nenhum dado novo há 20 s');
+
+            // desde quando a principal está faltando (só conta quando ela é pedida)
+            if (wantMain && !mainOk) { if (!this.mainDownSince) this.mainDownSince = now; } else this.mainDownSince = 0;
+
+            this.controlWatcher(now);
+        } catch (e) {
+            LogSystem.error(261217100201, `controle da gravação: ${(e as Error).message}`, { cameraId: this.id });
+        } finally {
+            this.controlling = false;
+        }
     }
 
     /**
@@ -261,21 +288,29 @@ export class CameraWorker {
         if (fixes.length) LogSystem.warn(261216180102, `${fixes.length} trecho(s) com duração errada no índice foram corrigidos`, { cameraId: this.id });
     }
 
-    /** põe no índice os arquivos já fechados. `all`: o ffmpeg parou, então até o mais novo está fechado */
+    /** põe no índice os arquivos já fechados. `all`: os gravadores pararam, então até os mais novos estão fechados */
     async indexSegments(all = false) {
         if (this.indexing) return;
         this.indexing = true;
         try {
             const now = new Date();
-            const days = [utcDay(new Date(now.getTime() - 86_400_000)), utcDay(now)];
+            const today = utcDay(now);
+            const days = [utcDay(new Date(now.getTime() - 86_400_000)), today];
+            // o arquivo mais novo de cada gravador que está rodando ainda está aberto
+            const open = new Set<string>();
+            if (!all) {
+                for (const r of [this.recMain, this.recSub]) {
+                    const f = r?.running ? r.newestFile(today) : undefined;
+                    if (f) open.add(`${today}/${f}`);
+                }
+            }
             for (const day of days) {
                 const abs = path.join(this.dir, day);
                 let files: string[];
-                try { files = fs.readdirSync(abs).filter(f => f.endsWith('.mp4')).sort(); } catch { continue; }
-                const newest = day === days[1] && !all && this.rec?.running ? files.at(-1) : undefined;
+                try { files = fs.readdirSync(abs).filter(f => qualityOfFile(f) !== null).sort(); } catch { continue; }
                 for (const f of files) {
                     const rel = `${this.id}/${day}/${f}`;
-                    if (this.indexed.has(rel) || f === newest) continue;
+                    if (this.indexed.has(rel) || open.has(`${day}/${f}`)) continue;
                     await this.indexOne(rel, path.join(abs, f));
                 }
             }
@@ -324,18 +359,71 @@ export class CameraWorker {
         ]);
         await prisma.segment.upsert({
             where: { path: rel },
-            create: { cameraId: this.id, path: rel, startAt: start, endAt, sizeBytes: st.size, hasMotion: !!hit, keep: !!manual },
+            create: { cameraId: this.id, path: rel, startAt: start, endAt, sizeBytes: st.size, hasMotion: !!hit, keep: !!manual, quality: qualityOfFile(path.basename(rel)) ?? 'main' },
             update: { endAt, sizeBytes: st.size, ...(manual ? { keep: true } : {}) },
         });
         this.indexed.add(rel);
         if (!this.lastSegmentAt || start > this.lastSegmentAt) this.lastSegmentAt = start;
     }
 
+    /**
+     * Apaga da secundária o que a principal cobriu (os dois já fechados e no índice). Coberto = a união dos arquivos
+     * da principal cobre o arquivo da secundária inteiro (folga de 1 s nas pontas e nas emendas). Arquivo da secundária
+     * cobrindo um pedaço que a principal não tem fica: é o que preenche a falha.
+     */
+    private async pruneCoveredSub() {
+        if (!this.recSub) return;
+        try {
+            const since = new Date(Date.now() - 6 * 3600_000);
+            const subs = await prisma.segment.findMany({ where: { cameraId: this.id, quality: 'sub', startAt: { gte: since } }, orderBy: { startAt: 'asc' }, take: 500 });
+            for (const s of subs) {
+                const mains = await prisma.segment.findMany({
+                    where: { cameraId: this.id, quality: 'main', startAt: { lt: new Date(s.endAt.getTime() + 3000) }, endAt: { gt: new Date(s.startAt.getTime() - 3000) } },
+                    orderBy: { startAt: 'asc' }, select: { startAt: true, endAt: true },
+                });
+                if (!coveredBy(s.startAt.getTime(), s.endAt.getTime(), mains.map(m => [m.startAt.getTime(), m.endAt.getTime()]))) continue;
+                fs.rmSync(path.join(recordingsDir(), s.path), { force: true });
+                await prisma.segment.delete({ where: { id: s.id } }).catch(() => { });
+            }
+        } catch (e) {
+            LogSystem.error(261217100301, `limpeza da secundária coberta: ${(e as Error).message}`, { cameraId: this.id });
+        }
+    }
+
     // ─── Movimento ──────────────────────────────────────────────────────────
 
-    private makeWatcher() {
-        // sem secundária, "_sub" é a principal repassada pelo próprio go2rtc (mesma conexão com a câmera)
-        const input = go2rtcRtsp(streamName(this.id, true));
+    /** liga o olheiro na imagem pedida (sem secundária própria, só existe a principal) */
+    private startWatcher(q: Quality) {
+        const quality: Quality = hasOwnSub(this.cfg) ? q : 'main';
+        void this.mot?.stop();
+        this.watchQuality = quality;
+        this.watchSince = Date.now();
+        this.lastFrameAt = 0;
+        this.mot = this.makeWatcher(quality);
+        this.mot.start();
+    }
+
+    /**
+     * O olheiro precisa de quadros: se a imagem que ele lê parar por 15 s, passa para a outra (se houver) ou reconecta.
+     * Na imagem de reserva, tenta voltar para a preferida a cada 2 min.
+     */
+    private controlWatcher(now: number) {
+        if (!this.mot) return;
+        const pref = watchPreferred(this.cfg);
+        const other: Quality = this.watchQuality === 'main' ? 'sub' : 'main';
+        const silentFor = now - Math.max(this.watchSince, this.lastFrameAt);
+        if (silentFor > 15_000) {
+            const next = hasOwnSub(this.cfg) ? other : 'main';
+            LogSystem.warn(261214120110, `detecção sem quadros da imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'} há 15 s: passando para a ${next === 'main' ? 'principal' : 'secundária'}`, { cameraId: this.id });
+            this.startWatcher(next);
+            return;
+        }
+        if (this.watchQuality !== pref && now - this.watchSince > 120_000) this.startWatcher(pref);
+    }
+
+    private makeWatcher(quality: Quality) {
+        const input = go2rtcRtsp(streamName(this.id, quality === 'sub'));
+        const label = quality === 'main' ? 'principal' : 'secundária';
         return new Supervised({
             name: `mot${this.id}`,
             args: async () => {
@@ -348,7 +436,7 @@ export class CameraWorker {
             onExit: (code, tail) => {
                 if (code !== 0 && code !== 255) {
                     this.motError = lastLine(tail) || `ffmpeg saiu (código ${code})`;
-                    LogSystem.warn(261214120106, `leitura da imagem secundária parou (código ${code}): ${tail}`, { cameraId: this.id });
+                    LogSystem.warn(261214120106, `leitura da imagem ${label} (detecção) parou (código ${code}): ${tail}`, { cameraId: this.id });
                 }
                 void this.endMotion(this.detector?.flush() ?? null);
             },
@@ -373,12 +461,16 @@ export class CameraWorker {
             const ev = await prisma.event.create({ data: { cameraId: this.id, type: 'motion', startAt, score: ch.score } });
             this.activeEvent = { id: ev.id, startAt };
             this.status.motion = true;
+            // modo standard: a principal é chamada AGORA (a secundária já está gravando enquanto ela conecta)
+            void this.control();
             LogSystem.debug(261214120107, `movimento (${(ch.score * 100).toFixed(1)}% da imagem)`, { cameraId: this.id });
-            const jpg = await snapshot(streamName(this.id));
-            if (jpg) {
+            // foto do evento: a do olheiro, que já está em disco (pedir ao go2rtc espera um quadro-chave e falha se a
+            // principal estiver fora)
+            const live = path.join(recordingsDir(), liveSnapshotRel(this.id));
+            if (fs.existsSync(live)) {
                 const rel = `${this.id}/events/${ev.id}.jpg`;
                 fs.mkdirSync(path.join(this.dir, 'events'), { recursive: true });
-                fs.writeFileSync(path.join(recordingsDir(), rel), jpg);
+                fs.copyFileSync(live, path.join(recordingsDir(), rel));
                 await prisma.event.update({ where: { id: ev.id }, data: { snapshot: rel } });
             }
         } catch (e) {
@@ -407,31 +499,48 @@ export class CameraWorker {
     // ─── Situação (a cada ~5 s) ─────────────────────────────────────────────
 
     async tick() {
-        this.ensureDayDirs();
-        this.checkGrowth();
+        // o ffmpeg não cria pastas e roda por dias: a de amanhã (UTC) tem que existir antes da virada
+        this.recMain?.ensureDayDirs();
+        await this.control();
         await this.indexSegments();
+        await this.pruneCoveredSub();
         const now = Date.now();
-        // quadros pararam de chegar sem o ffmpeg cair (câmera travou): reinicia a leitura
-        if (this.mot?.running && this.lastFrameAt && now - this.lastFrameAt > 30_000) {
-            LogSystem.warn(261214120110, 'imagem secundária sem quadros há 30 s: reiniciando', { cameraId: this.id });
-            this.lastFrameAt = 0;
-            void this.mot.stop().then(() => this.mot?.start());
-        }
-        const recOk = !!this.rec?.running && now - this.lastGrowthAt < 30_000;
-        const motOk = !!this.mot?.running && now - this.lastFrameAt < 15_000;
-        const wantsRec = !!this.rec;
-        // o olheiro roda sempre, mas só é "obrigatório" para a situação quando há detecção de movimento
+        const hhmm = (t: number) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const main = this.recMain;
+        const sub = this.recSub;
+        const mainOk = !!main?.healthy(now);
+        const subOk = !!sub?.healthy(now);
+        const recordingNow = mainOk || subOk;
+        const wantRec = this.wantsRecording();
+        const wantMain = this.wantsMain();
         const wantsMot = !!this.detector;
-        const error = (wantsRec && !recOk ? this.recError : null) ?? (wantsMot && !motOk ? this.motError : null);
-        let state: CamStatus['state'];
-        if (!wantsRec && !wantsMot) state = 'idle';
-        else if ((wantsRec ? recOk : true) && (wantsMot ? motOk : true)) state = 'online';
-        else if (error) state = 'error';
-        else state = 'connecting';
-        // REC = o que está sendo gravado agora vai ficar guardado. No modo "events" o ffmpeg grava sem parar e a limpeza
-        // apaga depois o que não teve movimento: aí só é REC durante o movimento (o detector já inclui os segundos depois).
-        // Gravação manual: sempre REC. Modo "off" sem manual nem chega aqui com gravação.
+        const motOk = !!this.mot?.running && now - this.lastFrameAt < 15_000;
+        const watchOnBackup = this.watchQuality !== watchPreferred(this.cfg);
+
+        let state: CamStatus['state'] = 'online';
+        let error: string | null = null;
+        if (!wantRec && !wantsMot) {
+            state = 'idle';
+        } else if (wantRec && !recordingNow) {
+            if (now - this.recWantedSince < 20_000) state = 'connecting';
+            else {
+                state = 'error';
+                const why = [`principal: ${main?.error ?? 'sem imagem'}`, sub ? `secundária: ${sub.error ?? 'sem imagem'}` : null].filter(Boolean).join('; ');
+                error = `Sem imagem para gravar (${why})`;
+            }
+        } else if (wantMain && !mainOk && subOk && this.mainDownSince && now - this.mainDownSince > 8000) {
+            state = 'degraded';
+            error = `Gravando a imagem secundária: a principal está sem imagem desde ${hhmm(this.mainDownSince)}${main?.error ? ` (${main.error})` : ''}`;
+        } else if (wantsMot && !motOk) {
+            state = this.motError ? 'error' : 'connecting';
+            error = this.motError ? `Detecção de movimento: ${this.motError}` : null;
+        } else if (wantsMot && watchOnBackup) {
+            state = 'degraded';
+            error = `Detecção pela imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'}: a ${this.watchQuality === 'main' ? 'secundária' : 'principal'} parou de mandar imagem`;
+        }
+        // REC = o que está sendo gravado agora vai ficar guardado. No modo "events" grava sem parar e a limpeza apaga
+        // depois o que não teve movimento: aí só é REC durante o movimento (o detector já inclui os segundos depois).
         const kept = this.cfg.manual || this.cfg.recordMode !== 'events' || this.status.motion;
-        this.status = { state, recording: recOk && kept, motion: this.status.motion, error: state === 'online' ? null : error, lastSegmentAt: this.lastSegmentAt };
+        this.status = { state, recording: recordingNow && kept, motion: this.status.motion, error, lastSegmentAt: this.lastSegmentAt };
     }
 }

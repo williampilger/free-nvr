@@ -140,6 +140,7 @@ export default function RecordingsView() {
     /** o arquivo do mestre acabou: segue para o próximo, de qualquer câmera */
     const onMasterEnded = useCallback((end: number) => {
         if (masterId === null) return;
+        if (segAt(masterId, end + 100)) { setPos(end + 100); return; }
         const own = segsOf(masterId).find(s => startOf(s) >= end - 500 && startOf(s) - end <= GAP_MS);
         if (own) { setPos(Math.max(end, startOf(own)) + 1); return; }
         if (selected.some(id => id !== masterId && segAt(id, end + 500))) { setPos(end + 500); return; }

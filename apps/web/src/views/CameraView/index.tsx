@@ -186,13 +186,22 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     };
     const onTime = () => {
         const v = video.current;
-        if (v && seg) setPosition(new Date(seg.startAt).getTime() + v.currentTime * 1000);
+        if (!v || !seg) return;
+        const t = new Date(seg.startAt).getTime() + v.currentTime * 1000;
+        setPosition(t);
+        // tocando a secundária e a principal voltou neste ponto: passa para a principal
+        if (seg.quality === 'sub') {
+            const i = segmentIndexAt(segs, t);
+            if (i >= 0 && segs[i].quality !== 'sub') seek(t);
+        }
     };
     const onEnded = async () => {
         if (!cur || !seg) return;
-        const next = curIdx >= 0 ? segs[curIdx + 1] : undefined;
         const end = new Date(seg.endAt).getTime();
-        if (next && new Date(next.startAt).getTime() - end <= GAP_MS) { goIdx(curIdx + 1); return; }
+        // continua no que cobre o instante seguinte (principal de preferência), se houver
+        if (segmentIndexAt(segs, end + 100) >= 0) { seek(end + 100); return; }
+        const next = segs.find(s => new Date(s.startAt).getTime() > end);
+        if (next && new Date(next.startAt).getTime() - end <= GAP_MS) { seek(new Date(next.startAt).getTime()); return; }
         if (!next && allowLive && isToday) { goLive(); return; }
         setCur(null);
         setPosition(end);
@@ -290,6 +299,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     {live
                         ? <span className="chip bg-live text-ink-inverse"><span className="size-2 rounded-full bg-ink-inverse" /> AO VIVO</span>
                         : position !== null && <span className="chip bg-overlay-strong text-ink tabular-nums">{formatDate(position)} {formatTime(position)}</span>}
+                    {!live && seg?.quality === 'sub' && <span className="chip bg-warn text-ink-inverse" title="A imagem principal não estava disponível neste trecho">Baixa definição</span>}
                     {!live && rate !== 1 && <span className="chip bg-overlay-strong text-ink">{rate}x</span>}
                 </div>
             </div>

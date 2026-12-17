@@ -5,7 +5,7 @@
  * 2026.12.14 - Validação (zod) das entradas da API. O front usa os mesmos esquemas nos formulários.
  */
 import { z } from 'zod';
-import { RECORD_MODES, ROLES, TRANSCODES } from './enums';
+import { RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
 import { RTSP_TRANSPORTS } from './presets';
 import { SETTINGS_SCHEMA } from './settings';
 
@@ -68,6 +68,7 @@ export const zodSchema_cameraSave = z.object({
     recordMode: z.enum(RECORD_MODES),
     recordAudio: z.boolean().default(true),
     transcode: z.enum(TRANSCODES).default('copy'),
+    streamMode: z.enum(STREAM_MODES).default('standard'),
     /** null = padrão do sistema */
     retentionDays: z.number().int().min(1).max(3650).nullable().optional(),
     motionEnabled: z.boolean().default(true),

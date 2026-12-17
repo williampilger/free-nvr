@@ -35,5 +35,33 @@ export const TRANSCODE_LABEL: Record<Transcode, string> = {
     h264: 'Converter para H.264 (compatível com tudo, usa bastante CPU)',
 };
 
+/**
+ * 2026.12.17 - Como a câmera usa as duas imagens. Em todos os modos a gravação é UMA só: a fonte troca entre a
+ * principal e a secundária na emenda entre arquivos, e a gravação nunca espera uma imagem que não chegou.
+ *  - standard: detecção pela secundária; a gravação começa na secundária e passa para a principal quando ela precisa
+ *    (movimento no modo "só com movimento"; sempre no modo "gravar sempre") e chega. Sem movimento, a principal fecha.
+ *  - main_priority: detecção e gravação pela principal; a secundária só entra (nas duas coisas) se a principal falhar.
+ *    Para câmeras cuja principal já é leve (ou cuja secundária é inútil).
+ *  - dual: as duas sempre abertas; detecção pela secundária, gravação pela principal; se a principal falhar, a
+ *    secundária grava. A principal está sempre pronta: nenhum segundo em baixa definição no começo do movimento.
+ * Câmera sem secundária própria: só existe a principal (o modo não muda nada).
+ */
+export const STREAM_MODES = ['standard', 'main_priority', 'dual'] as const;
+export type StreamMode = typeof STREAM_MODES[number];
+export const STREAM_MODE_LABEL: Record<StreamMode, string> = {
+    standard: 'Padrão: detecta pela secundária e chama a principal quando precisa gravar',
+    main_priority: 'Priorizar a principal: detecta e grava pela principal (secundária só de reserva)',
+    dual: 'Duas abertas: detecta pela secundária e grava sempre a principal (secundária de reserva)',
+};
+export const STREAM_MODE_HINT: Record<StreamMode, string> = {
+    standard: 'Menos rede e CPU. No começo de um movimento, os primeiros segundos podem ficar na imagem secundária até a principal conectar.',
+    main_priority: 'Para câmeras cuja principal já é leve, ou com secundária ruim. A secundária só é usada se a principal parar.',
+    dual: 'A principal fica sempre conectada: o movimento já começa em alta definição. Usa mais rede e CPU.',
+};
+
+/** qualidade de um trecho gravado: main = imagem principal | sub = secundária (principal indisponível no momento) */
+export const QUALITIES = ['main', 'sub'] as const;
+export type Quality = typeof QUALITIES[number];
+
 export const EVENT_TYPES = ['motion'] as const;
 export type EventType = typeof EVENT_TYPES[number];

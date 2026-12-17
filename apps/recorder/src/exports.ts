@@ -9,6 +9,9 @@
  *  2. para cada câmera: os arquivos de 1 min que encostam no intervalo, cortados no começo e no fim (inpoint/outpoint
  *     do concat do ffmpeg), num MP4 só, SEM recodificar (o corte cai no quadro-chave anterior: pode sobrar 1 a 2 s);
  *  3. uma câmera: o MP4 é o arquivo final. Várias: um ZIP com um MP4 por câmera (sem comprimir: vídeo não encolhe).
+ * 2026.12.17 - Principal e secundária: a gravação é uma só (timeline.ts monta os pedaços: principal onde houver,
+ *   secundária só onde ela faltou). Tudo de uma imagem só: cópia, sem recodificar. Misturado: cada trecho seguido da
+ *   mesma imagem é cortado (cópia) e convertido para H.264 no tamanho da principal, e aí emendado: um MP4 só.
  * Os arquivos ficam em <dados>/exports/<id>/ e somem depois de EXPORT_TTL_HOURS (cleanupExports, a cada minuto).
  * Buracos no intervalo (câmera desligada) simplesmente não aparecem no MP4: o vídeo pula.
  */
@@ -21,6 +24,7 @@ import { EXPORT_TTL_HOURS } from '@nvr/shared';
 import ENV from './env';
 import { lastLine } from './ffmpeg';
 import LogSystem from './log';
+import { buildPieces, concatList, runsOf, type Piece } from './timeline';
 
 /** quanto esperar o último trecho do intervalo ser fechado e indexado antes de exportar o que tiver */
 const WAIT_LAST_SEGMENT_MS = 3 * 60_000;
@@ -32,29 +36,6 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const stamp = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 /** nome de câmera seguro para nome de arquivo (o Windows não aceita : / \ ? * etc.) */
 export const safeName = (s: string) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 _.-]+/g, '').trim().replace(/\s+/g, '_').slice(0, 40) || 'camera';
-
-type Seg = { path: string, startAt: Date, endAt: Date };
-
-/**
- * Lista do concat do ffmpeg: os arquivos em ordem, com o corte no primeiro (inpoint) e no último (outpoint).
- * Segundos relativos ao começo de cada arquivo.
- */
-export function concatList(segs: Seg[], start: Date, end: Date, root: string): string {
-    const lines: string[] = [];
-    for (const [i, s] of segs.entries()) {
-        const abs = path.join(root, s.path).replace(/'/g, "'\\''");
-        lines.push(`file '${abs}'`);
-        // cada arquivo termina no fim do intervalo, no próprio fim ou no começo do próximo (o que vier antes):
-        // índice antigo com arquivos "longos demais" não pode repetir trechos
-        const next = segs[i + 1]?.startAt.getTime() ?? Infinity;
-        const fileEnd = Math.min(s.endAt.getTime(), next);
-        const inp = (start.getTime() - s.startAt.getTime()) / 1000;
-        const out = (Math.min(end.getTime(), fileEnd) - s.startAt.getTime()) / 1000;
-        if (inp > 0) lines.push(`inpoint ${inp.toFixed(3)}`);
-        if (Math.min(end.getTime(), next) < s.endAt.getTime()) lines.push(`outpoint ${out.toFixed(3)}`);
-    }
-    return `${lines.join('\n')}\n`;
-}
 
 function runFfmpeg(args: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -82,6 +63,67 @@ function zipFiles(files: { abs: string, name: string }[], out: string): Promise<
         zip.outputStream.on('error', reject).pipe(ws);
         zip.end();
     });
+}
+
+const ffmpegBase = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y'];
+
+/** junta pedaços (de uma imagem só) num MP4, sem recodificar */
+async function copyJoin(pieces: Piece[], out: string, listFile: string) {
+    fs.writeFileSync(listFile, concatList(pieces, recordingsDir(), path.join));
+    await runFfmpeg([...ffmpegBase, '-f', 'concat', '-safe', '0', '-i', listFile, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', out]);
+    fs.rmSync(listFile, { force: true });
+}
+
+/** largura x altura do vídeo de um arquivo */
+function videoSize(file: string): Promise<{ w: number, h: number } | null> {
+    return new Promise(resolve => {
+        const p = spawn(ENV.FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', file], { stdio: ['ignore', 'pipe', 'ignore'] });
+        let o = '';
+        p.stdout.on('data', d => { o += d; });
+        p.on('close', () => {
+            const [w, h] = o.trim().split('x').map(Number);
+            resolve(w > 0 && h > 0 ? { w, h } : null);
+        });
+        p.on('error', () => resolve(null));
+    });
+}
+
+/**
+ * Pedaços de uma câmera -> um MP4. Uma imagem só: cópia. Principal e secundária misturadas: cada trecho seguido vira
+ * um arquivo (cópia), é convertido para H.264 no tamanho da principal (mesmos parâmetros em todos) e os convertidos
+ * são emendados por cópia. Só a mistura recodifica.
+ */
+async function joinPieces(pieces: Piece[], out: string, tmp: string) {
+    const runs = runsOf(pieces);
+    if (runs.length === 1) { await copyJoin(pieces, out, `${tmp}.txt`); return; }
+    fs.mkdirSync(tmp, { recursive: true });
+    try {
+        const raw: string[] = [];
+        for (const [i, r] of runs.entries()) {
+            const f = path.join(tmp, `r${i}.mp4`);
+            await copyJoin(r, f, path.join(tmp, `r${i}.txt`));
+            raw.push(f);
+        }
+        const mainIdx = runs.findIndex(r => r[0].quality === 'main');
+        const size = (await videoSize(raw[mainIdx >= 0 ? mainIdx : 0])) ?? { w: 1280, h: 720 };
+        const w = size.w - (size.w % 2);
+        const h = size.h - (size.h % 2);
+        const conv: string[] = [];
+        for (const [i, f] of raw.entries()) {
+            const c = path.join(tmp, `c${i}.mp4`);
+            await runFfmpeg([
+                ...ffmpegBase, '-i', f, '-map', '0:v:0', '-an',
+                '-vf', `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-video_track_timescale', '90000', c,
+            ]);
+            conv.push(c);
+        }
+        const list = path.join(tmp, 'all.txt');
+        fs.writeFileSync(list, `${conv.map(c => `file '${c.replace(/'/g, "'\\''")}'`).join('\n')}\n`);
+        await runFfmpeg([...ffmpegBase, '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', out]);
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
 }
 
 const setJob = (id: number, data: Parameters<typeof prisma.export.update>[0]['data']) => prisma.export.update({ where: { id }, data });
@@ -129,20 +171,14 @@ export async function processExports(isRecording: (cameraId: number) => boolean)
             const segs = await prisma.segment.findMany({
                 where: { cameraId, startAt: { lt: job.endAt }, endAt: { gt: job.startAt } },
                 orderBy: { startAt: 'asc' },
-                select: { path: true, startAt: true, endAt: true },
+                select: { path: true, startAt: true, endAt: true, quality: true },
             });
             const present = segs.filter(s => fs.existsSync(path.join(recordingsDir(), s.path)));
-            if (!present.length) { skipped.push(camName); continue; }
-            const list = path.join(dir, `${cameraId}.txt`);
-            fs.writeFileSync(list, concatList(present, job.startAt, job.endAt, recordingsDir()));
+            const pieces = buildPieces(present, job.startAt.getTime(), job.endAt.getTime());
+            if (!pieces.length) { skipped.push(camName); continue; }
             const name = `${safeName(camName)}_${stamp(job.startAt)}.mp4`;
             const out = path.join(dir, name);
-            await runFfmpeg([
-                '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-                '-f', 'concat', '-safe', '0', '-i', list,
-                '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', out,
-            ]);
-            fs.rmSync(list, { force: true });
+            await joinPieces(pieces, out, path.join(dir, `tmp${cameraId}`));
             made.push({ abs: out, name });
         }
         if (!made.length) {

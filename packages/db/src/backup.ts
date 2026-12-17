@@ -25,7 +25,7 @@ export type BackupFile = {
     settings: Record<string, unknown>;
     cameras: {
         id: number, name: string, enabled: boolean, sortOrder: number, sourceMain: string, sourceSub: string | null, connection: string | null,
-        recordMode: string, recordAudio: boolean, transcode: string, retentionDays: number | null, motionEnabled: boolean,
+        recordMode: string, recordAudio: boolean, transcode: string, streamMode?: string, retentionDays: number | null, motionEnabled: boolean,
         motionSensitivity: number, preSeconds: number, postSeconds: number,
     }[];
     users: { id: number, name: string, login: string, passwordHash: string, role: string, allCameras: boolean, active: boolean }[];
@@ -46,7 +46,7 @@ export async function exportConfig(): Promise<BackupFile> {
         settings: Object.fromEntries(settings.map(s => { try { return [s.key, JSON.parse(s.value)]; } catch { return [s.key, null]; } })),
         cameras: cameras.map(c => ({
             id: c.id, name: c.name, enabled: c.enabled, sortOrder: c.sortOrder, sourceMain: c.sourceMain, sourceSub: c.sourceSub, connection: c.connection,
-            recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled,
+            recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled,
             motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds,
         })),
         users: users.map(u => ({ id: u.id, name: u.name, login: u.login, passwordHash: u.passwordHash, role: u.role, allCameras: u.allCameras, active: u.active })),
@@ -80,6 +80,8 @@ export async function restoreConfig(b: BackupFile) {
             const data = {
                 name: c.name, enabled: c.enabled, sortOrder: c.sortOrder, sourceMain: c.sourceMain, sourceSub: c.sourceSub, connection: c.connection,
                 recordMode: c.recordMode as 'continuous' | 'events' | 'off', recordAudio: c.recordAudio, transcode: c.transcode as 'copy' | 'h264',
+                // backups de antes de 2026.12.17 não têm o modo: padrão
+                streamMode: (['standard', 'main_priority', 'dual'].includes(c.streamMode ?? '') ? c.streamMode : 'standard') as 'standard' | 'main_priority' | 'dual',
                 retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds,
                 postSeconds: c.postSeconds, deletedAt: null, purgeRequested: false,
             };

@@ -134,7 +134,10 @@ export default function PlaybackTile({ camera, segments, pos, seekN, playing, ra
             {seg && slow && (state === 'loading' || state === 'waiting') && <Notice title={state === 'loading' ? 'Carregando...' : 'Aguardando imagem...'} />}
 
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-1 bg-gradient-to-b from-overlay-strong to-transparent px-2 py-1">
-                <span className="truncate text-[13px] font-semibold text-ink">{camera.name}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-[13px] font-semibold text-ink">{camera.name}</span>
+                    {seg?.quality === 'sub' && <span className="chip bg-warn text-[11px] text-ink-inverse" title="A imagem principal não estava disponível neste trecho">Baixa definição</span>}
+                </span>
                 {onToggleMax && (
                     <button className="pointer-events-auto rounded p-0.5 text-lg text-ink opacity-70 hover:opacity-100" onClick={onToggleMax} title={maximized ? 'Voltar à grade' : 'Ampliar'}>
                         {maximized ? <MdFullscreenExit /> : <MdFullscreen />}

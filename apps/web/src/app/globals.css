@@ -59,6 +59,7 @@
     --color-tl-rec: #2f5fbf;
     --color-tl-motion: #e9a23b;
     --color-tl-needle: #ffffff;
+    --color-tl-sub: #7f8fb3;                     /* gravado pela imagem secundária (baixa definição) */
     --color-tl-manual: #ff3b4e;                  /* gravação manual (protegida) */
     --color-tl-select: rgb(61 124 255 / .30);    /* trecho marcado para exportar */
     --color-tl-outside: rgb(0 0 0 / .45);        /* fora do dia / futuro */

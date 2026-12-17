@@ -4,7 +4,7 @@
  *
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  */
-import type { RecordMode, Role, Transcode } from './enums';
+import type { Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
 import type { Settings, SettingKey } from './settings';
 
@@ -22,8 +22,11 @@ export type AppState = {
 };
 
 export type CameraStatusInfo = {
-    /** online: recebendo vídeo | connecting | error | idle: sem gravar nem detectar (só ao vivo) | disabled */
-    state: 'online' | 'connecting' | 'error' | 'idle' | 'disabled';
+    /**
+     * online: recebendo vídeo | degraded: funcionando com a imagem de reserva (error diz qual e desde quando) |
+     * connecting | error | idle: sem gravar nem detectar (só ao vivo) | disabled
+     */
+    state: 'online' | 'degraded' | 'connecting' | 'error' | 'idle' | 'disabled';
     recording: boolean;
     motion: boolean;
     error: string | null;
@@ -51,6 +54,7 @@ export type CameraDetail = CameraInfo & {
     connection: ConnectionValues | null;
     recordAudio: boolean;
     transcode: Transcode;
+    streamMode: StreamMode;
     retentionDays: number | null;
     motionSensitivity: number;
     preSeconds: number;
@@ -58,7 +62,7 @@ export type CameraDetail = CameraInfo & {
 };
 
 /** keep: protegido da limpeza (dentro de uma gravação manual) */
-export type SegmentInfo = { id: number, startAt: string, endAt: string, sizeBytes: number, hasMotion: boolean, keep: boolean };
+export type SegmentInfo = { id: number, startAt: string, endAt: string, sizeBytes: number, hasMotion: boolean, keep: boolean, quality: Quality };
 
 /** motion: movimento detectado | manual: gravação manual (endAt null = ainda gravando) */
 export type EventInfo = { id: number, cameraId: number, cameraName: string, type: 'motion' | 'manual', startAt: string, endAt: string | null, score: number, hasSnapshot: boolean };
