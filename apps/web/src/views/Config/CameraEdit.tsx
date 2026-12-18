@@ -209,10 +209,11 @@ export default function CameraEditView({ id }: { id: number | null }) {
                     </div>
                     {test && isHevc(test.main) && form.transcode === 'copy' && (
                         <div className="mt-3">
-                            <Notice kind="warn">
-                                A imagem principal é H.265. Ele economiza disco, mas a maioria dos navegadores de computador (Chrome e Firefox sem
-                                aceleração de vídeo) não consegue mostrar, e a gravação aparece como “sem imagem”. Para assistir em qualquer
-                                navegador, grave convertendo para H.264 (usa mais CPU do servidor).{' '}
+                            <Notice kind="info">
+                                A imagem principal é H.265: economiza disco. Navegadores de computador que não o decodificam (Chrome e
+                                Firefox sem aceleração de vídeo, comum no Linux) tocam as gravações pelo decodificador do próprio app,
+                                sem som e usando a CPU do computador. Para som e reprodução leve em qualquer navegador, grave convertendo
+                                para H.264 (usa a CPU do servidor).{' '}
                                 <button className="btn btn-xs" onClick={() => setF({ transcode: 'h264' })}>Converter para H.264</button>
                             </Notice>
                         </div>

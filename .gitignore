@@ -22,3 +22,6 @@ secrets/
 packages/db/src/generated/
 
 .DS_Store
+
+# decodificador H.265 copiado do node_modules na build (scripts/copy-hevc.mjs)
+apps/web/public/hevc/vendor/

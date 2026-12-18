@@ -11,6 +11,7 @@
  *  - img-src data: a foto do teste de câmera vem em data: URL
  *  - frame-ancestors 'none', base-uri 'none', object-src 'none', form-action 'self'
  * Sem upgrade-insecure-requests: o sistema também é aberto por http na rede local.
+ * /hevc/* (worker do H.265 por software) fica FORA: o worker compila WebAssembly e herdaria a política da página.
  */
 import { NextResponse, type NextRequest } from 'next/server';
 
@@ -46,7 +47,7 @@ export const config = {
     matcher: [
         {
             // telas (não: API, ao vivo, arquivos estáticos, ícones)
-            source: '/((?!api|live|_next/static|_next/image|favicon\\.ico|icon\\.svg|apple-icon\\.png|icons|sw\\.js|manifest\\.webmanifest).*)',
+            source: '/((?!api|live|_next/static|_next/image|favicon\\.ico|icon\\.svg|apple-icon\\.png|icons|hevc|sw\\.js|manifest\\.webmanifest).*)',
             missing: [
                 { type: 'header', key: 'next-router-prefetch' },
                 { type: 'header', key: 'purpose', value: 'prefetch' },

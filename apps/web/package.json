@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/copy-hevc.mjs",
     "dev": "dotenv -e ../../.env -- node gateway.mjs --dev",
+    "prebuild": "node scripts/copy-hevc.mjs",
     "build": "dotenv -e ../../.env -- next build",
     "start": "dotenv -e ../../.env -- node gateway.mjs",
     "lint": "cd ../.. && eslint apps/web",
@@ -12,6 +14,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@hevcjs/core": "1.9.3",
     "@node-rs/argon2": "^2.0.2",
     "@nvr/db": "*",
     "@nvr/shared": "*",

@@ -18,6 +18,7 @@ import { MdFullscreen, MdFullscreenExit, MdVideocamOff } from 'react-icons/md';
 import type { CameraInfo, SegmentInfo } from '@nvr/shared';
 import { urls } from '@/api';
 import { segmentAt } from '@/lib/segments';
+import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 
 type PlayState = 'loading' | 'waiting' | 'playing' | 'novideo' | 'error';
 
@@ -25,7 +26,7 @@ const MEDIA_ERROR: Record<number, string> = {
     1: 'A reprodução foi interrompida.',
     2: 'A conexão caiu enquanto o trecho carregava.',
     3: 'O arquivo está corrompido (a gravação foi interrompida no meio?).',
-    4: 'O navegador não consegue tocar este arquivo (formato não suportado, ex.: H.265).',
+    4: 'O navegador não consegue tocar este arquivo (formato não suportado).',
 };
 /** quanto um quadro pode se afastar do relógio antes de corrigir */
 const DRIFT_S = 1;
@@ -53,7 +54,9 @@ const startOf = (s: SegmentInfo) => new Date(s.startAt).getTime();
 const endOf = (s: SegmentInfo) => new Date(s.endAt).getTime();
 
 export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax }: Props) {
-    const video = useRef<HTMLVideoElement>(null);
+    const video = useRef<PlayerHandle | null>(null);
+    /** tocando pelo decodificador do app (H.265 que o navegador não mostra) */
+    const [soft, setSoft] = useState(false);
     const seg = pos === null ? null : segmentAt(segments, pos) ?? null;
     const [state, setState] = useState<PlayState>('loading');
     const [error, setError] = useState<string | null>(null);
@@ -118,7 +121,9 @@ export default function PlaybackTile({ camera, segments, pos, seekN, playing, ra
     return (
         <div className="group relative aspect-video w-full overflow-hidden rounded-lg bg-stage" onDoubleClick={onToggleMax}>
             {seg && (
-                <video key={seg.id} ref={video} src={urls.segment(seg.id)} className="h-full w-full object-contain" playsInline muted={!audio} preload="auto"
+                <SegmentVideo key={seg.id} ref={video} src={urls.segment(seg.id)} softKey={`${camera.id}:${seg.quality}`} className="h-full w-full object-contain" muted={!audio}
+                    onSoft={setSoft}
+                    onLoadedData={() => setState(s => (s === 'loading' ? 'playing' : s))}
                     onLoadStart={() => setState('loading')} onLoadedMetadata={onLoaded}
                     onTimeUpdate={() => { const v = video.current; if (master && v && seg && !v.paused) onTime?.(startOf(seg) + v.currentTime * 1000); }}
                     onWaiting={() => { setState(s => (s === 'novideo' || s === 'error' ? s : 'waiting')); if (master) onBuffering?.(true); }}
@@ -129,13 +134,14 @@ export default function PlaybackTile({ camera, segments, pos, seekN, playing, ra
             {/* avisos: nunca uma tela preta muda */}
             {pos !== null && !seg && <Notice title="Sem gravação neste horário" icon />}
             {pos === null && <Notice title="Escolha um horário na linha do tempo" />}
-            {seg && state === 'novideo' && <Notice title="Sem imagem que o navegador consiga mostrar" detail="Só áudio, ou vídeo num formato que este navegador não decodifica (ex.: H.265: ligue “Converter para H.264” na câmera)." icon />}
+            {seg && state === 'novideo' && <Notice title="Este trecho não tem imagem" detail="O arquivo tem só áudio, ou este navegador não tem como decodificar o vídeo (sem WebGL/WebAssembly)." icon />}
             {seg && state === 'error' && <Notice title="Não foi possível tocar este trecho" detail={error ?? undefined} icon />}
             {seg && slow && (state === 'loading' || state === 'waiting') && <Notice title={state === 'loading' ? 'Carregando...' : 'Aguardando imagem...'} />}
 
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-1 bg-gradient-to-b from-overlay-strong to-transparent px-2 py-1">
                 <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-[13px] font-semibold text-ink">{camera.name}</span>
+                    {seg && soft && <span className="chip bg-overlay text-[11px] text-ink-muted" title="O navegador não decodifica este vídeo (H.265): o app decodifica por conta própria, sem som">H.265 no app</span>}
                     {seg?.quality === 'sub' && <span className="chip bg-warn text-[11px] text-ink-inverse" title="A imagem principal não estava disponível neste trecho">Baixa definição</span>}
                 </span>
                 {onToggleMax && (

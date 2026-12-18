@@ -23,6 +23,7 @@ import { toast } from 'react-toastify';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
+import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
 import { useDesktop } from '@/components/useMediaQuery';
 import { segmentIndexAt } from '@/lib/segments';
@@ -56,7 +57,7 @@ const MEDIA_ERROR: Record<number, string> = {
     1: 'A reprodução foi interrompida.',
     2: 'A conexão caiu enquanto o trecho carregava.',
     3: 'O arquivo está corrompido (a gravação foi interrompida no meio?).',
-    4: 'O navegador não consegue tocar este arquivo (formato não suportado, ex.: H.265).',
+    4: 'O navegador não consegue tocar este arquivo (formato não suportado).',
 };
 
 export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange }: Props) {
@@ -86,7 +87,9 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     const [rate, setRate] = useState<number>(1);
     const [muted, setMuted] = useState(true);
     const box = useRef<HTMLDivElement>(null);
-    const video = useRef<HTMLVideoElement>(null);
+    const video = useRef<PlayerHandle | null>(null);
+    /** tocando pelo decodificador do app (H.265 que o navegador não mostra) */
+    const [soft, setSoft] = useState(false);
     const liveVideo = useRef<HTMLVideoElement | null>(null);
     const pendingSeek = useRef<number | null>(initialTime ?? null);
     const [gap, setGap] = useState<Gap | null>(null);
@@ -100,6 +103,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     // ─── dados do dia ───────────────────────────────────────────────────────
     const load = useCallback(async (signal?: AbortSignal) => {
         const r = await API.cameras.segments(cameraId, day, new Date(day.getTime() + 86_400_000), signal);
+        if (signal?.aborted) return; // cancelada (trocou de dia/câmera): não é "carregou vazio"
         if (r.success) setData(r.data);
         setLoading(false);
     }, [cameraId, day]);
@@ -265,7 +269,9 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                 {live
                     ? <LiveDual cameraId={cameraId} hasSub={hasSub} muted={muted} onVideo={v => { liveVideo.current = v; }} />
                     : seg
-                        ? <video key={seg.id} ref={video} src={urls.segment(seg.id)} className="h-full w-full object-contain" playsInline muted={muted}
+                        ? <SegmentVideo key={seg.id} ref={video} src={urls.segment(seg.id)} softKey={`${cameraId}:${seg.quality}`} className="h-full w-full object-contain" muted={muted}
+                            onSoft={setSoft}
+                            onLoadedData={() => setPlay(p => (p === 'loading' ? 'playing' : p))}
                             onLoadStart={() => setPlay('loading')} onLoadedMetadata={onLoaded} onTimeUpdate={onTime} onEnded={() => void onEnded()} onError={() => void onError()}
                             onWaiting={() => setPlay(p => (p === 'novideo' || p === 'error' ? p : 'waiting'))}
                             onPlaying={() => setPlay(p => (p === 'novideo' ? p : 'playing'))}
@@ -281,8 +287,8 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     </Overlay>
                 )}
                 {!live && seg && play === 'novideo' && (
-                    <Overlay title="Este trecho não tem imagem que o navegador consiga mostrar" icon
-                        detail="O arquivo tem só áudio, ou o vídeo está num formato que este navegador não decodifica (ex.: H.265). Para o segundo caso, ligue “Converter para H.264” na configuração da câmera.">
+                    <Overlay title="Este trecho não tem imagem" icon
+                        detail="O arquivo tem só áudio, ou este navegador não tem como decodificar o vídeo (sem WebGL/WebAssembly).">
                         {nextSeg && <button className="btn btn-xs" onClick={() => goIdx(curIdx + 1)}>Próximo trecho</button>}
                     </Overlay>
                 )}
@@ -299,6 +305,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     {live
                         ? <span className="chip bg-live text-ink-inverse"><span className="size-2 rounded-full bg-ink-inverse" /> AO VIVO</span>
                         : position !== null && <span className="chip bg-overlay-strong text-ink tabular-nums">{formatDate(position)} {formatTime(position)}</span>}
+                    {!live && seg && soft && <span className="chip bg-overlay text-ink-muted" title="O navegador não decodifica este vídeo (H.265): o app decodifica por conta própria, sem som">H.265 no app</span>}
                     {!live && seg?.quality === 'sub' && <span className="chip bg-warn text-ink-inverse" title="A imagem principal não estava disponível neste trecho">Baixa definição</span>}
                     {!live && rate !== 1 && <span className="chip bg-overlay-strong text-ink">{rate}x</span>}
                 </div>
@@ -316,7 +323,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                 <button className="ctl" onClick={() => goEvent(prevEvent)} disabled={!prevEvent} title="Movimento anterior"><MdSkipPrevious /></button>
                 <button className="ctl" onClick={() => goEvent(nextEvent)} disabled={!nextEvent} title="Próximo movimento"><MdSkipNext /></button>
                 <button className={`ctl ${muted ? '' : 'ctl-on'}`} onClick={() => setMuted(m => !m)} title={muted ? 'Ligar o som' : 'Tirar o som'}>{muted ? <MdVolumeOff /> : <MdVolumeUp />}</button>
-                <button className="ctl" onClick={() => toggleFullscreen(box.current, live ? liveVideo.current : video.current)} title="Tela cheia"><MdFullscreen /></button>
+                <button className="ctl" onClick={() => toggleFullscreen(box.current, live ? liveVideo.current : video.current instanceof HTMLVideoElement ? video.current : null)} title="Tela cheia"><MdFullscreen /></button>
                 {!live && seg && <a className="ctl" href={urls.segmentDownload(seg.id)} title="Baixar este trecho" download><MdDownload /></a>}
                 {!live && <Segmented value={rate} onChange={setRate} options={RATES.map(r => ({ value: r, label: `${r}x` }))} />}
                 {allowLive && (
