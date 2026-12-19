@@ -65,3 +65,17 @@ export type Quality = typeof QUALITIES[number];
 
 export const EVENT_TYPES = ['motion'] as const;
 export type EventType = typeof EVENT_TYPES[number];
+
+/**
+ * O que a IA identifica no movimento. `other` = movimento em que ela não achou pessoa, veículo nem animal (luz, sombra,
+ * folhas, chuva...). Cada câmera escolhe quais destes viram evento; o resto é descartado.
+ */
+export const OBJECT_LABELS = ['person', 'vehicle', 'animal', 'other'] as const;
+export type ObjectLabel = typeof OBJECT_LABELS[number];
+export const OBJECT_LABEL_NAME: Record<ObjectLabel, string> = { person: 'Pessoa', vehicle: 'Veículo', animal: 'Animal', other: 'Outro' };
+/** texto do banco ("person,other") -> lista válida, na ordem padrão; vazia/inválida = todos */
+export function parseDetectLabels(v: string | null | undefined): ObjectLabel[] {
+    const set = new Set((v ?? '').split(',').map(x => x.trim()));
+    const out = OBJECT_LABELS.filter(l => set.has(l));
+    return out.length ? out : [...OBJECT_LABELS];
+}

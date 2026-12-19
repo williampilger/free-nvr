@@ -15,10 +15,12 @@
  */
 import { dbReady, ensureDirs, getConfigRev, getInternal, getSettings, prisma, pruneBackups, setInternal, writeBackupFile } from '@nvr/db';
 import { NVR_VERSION, type Settings } from '@nvr/shared';
+import { defaultAiThreads, objectDetector } from './ai';
 import { CameraWorker } from './camera';
 import { loadCameras, toSpecs } from './config';
 import { cleanupExports, processExports, resetRunningExports } from './exports';
 import { go2rtcAlive, reconcile, writeConfig } from './go2rtc';
+import ENV from './env';
 import LogSystem from './log';
 import { diskUsage, runRetention } from './retention';
 
@@ -138,6 +140,9 @@ settings = (await getSettings()).values;
 LogSystem.info(261214150109, `Free NVR recorder ${NVR_VERSION} iniciando`);
 for (let i = 0; i < 30 && !(await go2rtcAlive()); i++) await new Promise(r => setTimeout(r, 1000));
 await resetRunningExports();
+// a IA carrega antes das câmeras: o primeiro movimento já é identificado (falhou: grava todo movimento, sem rótulo)
+if (ENV.AI) await objectDetector.load(ENV.AI_MODEL, ENV.AI_THREADS || defaultAiThreads());
+else objectDetector.error = 'desligada (NVR_AI=off)';
 await sync();
 await minuteTick();
 
@@ -154,4 +159,7 @@ every(5_000, statusTick);
 every(30_000, async () => { if (specs.length || rev >= 0) await reconcile(specs); });
 every(60_000, minuteTick);
 every(3_000, () => processExports(id => workers.get(id)?.isRecording ?? false));
-every(10_000, () => setInternal('_recorder', { lastSeenAt: new Date().toISOString(), startedAt, version: NVR_VERSION }));
+every(10_000, () => setInternal('_recorder', {
+    lastSeenAt: new Date().toISOString(), startedAt, version: NVR_VERSION,
+    ai: { available: objectDetector.available, error: objectDetector.error, avgMs: Math.round(objectDetector.avgMs) },
+}));

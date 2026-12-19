@@ -26,7 +26,7 @@ export type BackupFile = {
     cameras: {
         id: number, name: string, enabled: boolean, sortOrder: number, sourceMain: string, sourceSub: string | null, connection: string | null,
         recordMode: string, recordAudio: boolean, transcode: string, streamMode?: string, retentionDays: number | null, motionEnabled: boolean,
-        motionSensitivity: number, preSeconds: number, postSeconds: number,
+        motionSensitivity: number, detectLabels?: string, preSeconds: number, postSeconds: number,
     }[];
     users: { id: number, name: string, login: string, passwordHash: string, role: string, allCameras: boolean, active: boolean }[];
     userCameras: { userId: number, cameraId: number }[];
@@ -47,7 +47,7 @@ export async function exportConfig(): Promise<BackupFile> {
         cameras: cameras.map(c => ({
             id: c.id, name: c.name, enabled: c.enabled, sortOrder: c.sortOrder, sourceMain: c.sourceMain, sourceSub: c.sourceSub, connection: c.connection,
             recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled,
-            motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds,
+            motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, preSeconds: c.preSeconds, postSeconds: c.postSeconds,
         })),
         users: users.map(u => ({ id: u.id, name: u.name, login: u.login, passwordHash: u.passwordHash, role: u.role, allCameras: u.allCameras, active: u.active })),
         userCameras: userCameras.filter(uc => cameras.some(c => c.id === uc.cameraId)),
@@ -83,6 +83,8 @@ export async function restoreConfig(b: BackupFile) {
                 // backups de antes de 2026.12.17 não têm o modo: padrão
                 streamMode: (['standard', 'main_priority', 'dual'].includes(c.streamMode ?? '') ? c.streamMode : 'standard') as 'standard' | 'main_priority' | 'dual',
                 retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds,
+                // backups de antes de 2026.12.19 não têm: todos os tipos de movimento
+                detectLabels: c.detectLabels || 'person,vehicle,animal,other',
                 postSeconds: c.postSeconds, deletedAt: null, purgeRequested: false,
             };
             await tx.camera.upsert({ where: { id: c.id }, create: { id: c.id, ...data }, update: data });

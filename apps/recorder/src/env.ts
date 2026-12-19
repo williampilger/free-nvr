@@ -4,6 +4,10 @@
  *
  * 2026.12.14 - Variáveis de ambiente do recorder (todas opcionais)
  */
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const models = JSON.parse(fs.readFileSync(new URL('../models.json', import.meta.url), 'utf8')) as { detector: { file: string } };
 const int = (v: string | undefined, def: number) => {
     const n = parseInt(v ?? '', 10);
     return Number.isFinite(n) ? n : def;
@@ -23,6 +27,12 @@ const ENV = {
     /** argumentos extras de entrada do ffmpeg na conversão para H.264 (ex.: aceleração por hardware) */
     FFMPEG_HWACCEL_ARGS: (process.env.NVR_FFMPEG_HWACCEL_ARGS ?? '').split(' ').filter(Boolean),
     FFMPEG_H264_ENCODER: process.env.NVR_FFMPEG_H264_ENCODER || 'libx264',
+    /** identificação por IA (pessoa/veículo/animal): off desliga (todo movimento vira evento, sem rótulo) */
+    AI: (process.env.NVR_AI ?? 'on').toLowerCase() !== 'off',
+    /** caminho do modelo ONNX (padrão: apps/recorder/models/, onde a imagem Docker e o `npm run models` põem) */
+    AI_MODEL: process.env.NVR_AI_MODEL || fileURLToPath(new URL(`../models/${models.detector.file}`, import.meta.url)),
+    /** threads da IA (0 = metade dos núcleos, de 1 a 4) */
+    AI_THREADS: Math.min(16, Math.max(0, int(process.env.NVR_AI_THREADS, 0))),
 };
 
 export default ENV;

@@ -2,74 +2,148 @@
  * Authenty AE - Bom Princípio-RS  |  github.com/authentyAE
  * by: will.i.am                   |  github.com/williampilger
  *
- * 2026.12.14 - Testes da detecção de movimento (quadros sintéticos 160x90 em tons de cinza)
+ * 2026.12.19 - Detector de movimento: cenas sintéticas com os casos que davam errado (luz, exposição, carro grande)
  */
 import { describe, expect, it } from 'vitest';
-import { MOTION_FRAME_BYTES, MOTION_H, MOTION_W, MotionDetector, thresholds } from '../src/motion';
+import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W } from '../src/ai';
+import { MotionDetector, thresholds, type MotionChange } from '../src/motion';
 
-const flat = (v: number) => new Uint8Array(MOTION_FRAME_BYTES).fill(v);
-/** fundo cinza com um quadrado claro em (x, y) */
-function withBox(x: number, y: number, size = 20) {
-    const f = flat(80);
-    for (let r = y; r < Math.min(MOTION_H, y + size); r++) for (let c = x; c < Math.min(MOTION_W, x + size); c++) f[r * MOTION_W + c] = 230;
+/** gerador determinístico */
+function rng(seed: number) {
+    let s = seed >>> 0;
+    return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+}
+
+/** fundo com textura (parede, chão, árvore...) em BGR */
+function scene(): Uint8Array {
+    const f = new Uint8Array(ANALYSIS_FRAME_BYTES);
+    for (let y = 0; y < ANALYSIS_H; y++) {
+        for (let x = 0; x < ANALYSIS_W; x++) {
+            const v = 110 + 40 * Math.sin(x / 23) * Math.cos(y / 17) + 25 * Math.sin((x + y) / 7) + (y > 240 ? -30 : 0);
+            const p = (y * ANALYSIS_W + x) * 3;
+            f[p] = v * 0.9; f[p + 1] = v; f[p + 2] = v * 1.1;
+        }
+    }
     return f;
 }
 
-function warm(d: MotionDetector, t0: number) {
-    let t = t0;
-    for (let i = 0; i <= MotionDetector.WARMUP + 1; i++) expect(d.push(flat(80), (t += 250))).toBeNull();
-    return t;
+type Obj = { x: number, y: number, w: number, h: number, color: [number, number, number] };
+
+/** um quadro: fundo + objetos + luz (ganho/deslocamento) + chiado do sensor (+ região de "folhas") */
+function frame(bg: Uint8Array, r: () => number, opts: { objs?: Obj[], gain?: number, offset?: number, leaves?: boolean } = {}) {
+    const f = Uint8Array.from(bg);
+    for (const o of opts.objs ?? []) {
+        for (let y = Math.max(0, o.y); y < Math.min(ANALYSIS_H, o.y + o.h); y++) {
+            for (let x = Math.max(0, o.x); x < Math.min(ANALYSIS_W, o.x + o.w); x++) {
+                const p = (y * ANALYSIS_W + x) * 3;
+                const t = ((x >> 3) + (y >> 3)) & 1 ? 1 : 0.7; // objeto com textura
+                f[p] = o.color[0] * t; f[p + 1] = o.color[1] * t; f[p + 2] = o.color[2] * t;
+            }
+        }
+    }
+    const gain = opts.gain ?? 1, offset = opts.offset ?? 0;
+    for (let i = 0; i < f.length; i++) f[i] = Math.max(0, Math.min(255, Math.round(f[i] * gain + offset + (r() - 0.5) * 6)));
+    if (opts.leaves) {
+        // canto superior esquerdo: folhas balançando (brilho muda forte, aleatório, sempre)
+        for (let y = 10; y < 90; y++) for (let x = 10; x < 110; x++) {
+            const p = (y * ANALYSIS_W + x) * 3;
+            const v = r() < 0.5 ? 40 : 200;
+            f[p] = f[p + 1] = f[p + 2] = v;
+        }
+    }
+    return f;
 }
 
+/** roda N quadros a 4/s e devolve as mudanças */
+function run(det: MotionDetector, frames: Uint8Array[], t0 = 0) {
+    const out: (MotionChange & { i: number })[] = [];
+    frames.forEach((f, i) => { const c = det.push(f, t0 + i * 250); if (c) out.push({ ...c, i }); });
+    return out;
+}
+
+const bg = scene();
+const warm = (r: () => number, n = 12, o: Parameters<typeof frame>[2] = {}) => Array.from({ length: n }, () => frame(bg, r, o));
+
+describe('thresholds', () => {
+    it('sensibilidade maior = limiar e objeto mínimo menores', () => {
+        expect(thresholds(90).cell).toBeLessThan(thresholds(10).cell);
+        expect(thresholds(100).minCells).toBe(1);
+        expect(thresholds(1).minCells).toBe(10);
+        expect(thresholds(50).minCells).toBe(3);
+    });
+});
+
 describe('MotionDetector', () => {
-    it('imagem parada não gera evento', () => {
-        const d = new MotionDetector(50, 5000);
-        let t = warm(d, 0);
-        for (let i = 0; i < 40; i++) expect(d.push(flat(80), (t += 250))).toBeNull();
-        expect(d.isActive).toBe(false);
+    it('cena parada com chiado: nada', () => {
+        expect(run(new MotionDetector(50, 2000), warm(rng(1), 60))).toEqual([]);
     });
 
-    it('objeto andando abre e fecha o evento', () => {
-        const d = new MotionDetector(50, 2000);
-        let t = warm(d, 0);
-        const changes = [];
-        for (let i = 0; i < 12; i++) {
-            const c = d.push(withBox(10 + i * 8, 30), (t += 250));
-            if (c) changes.push(c);
-        }
-        expect(changes[0]?.type).toBe('start');
-        expect(d.isActive).toBe(true);
-        // a cena para (volta ao fundo) e o tempo de "depois" passa
-        let end = null;
-        for (let i = 0; i < 40 && !end; i++) end = d.push(flat(80), (t += 250));
-        expect(end?.type).toBe('end');
-        expect(d.isActive).toBe(false);
+    it('luz do dia mudando devagar (nuvem/sol, -45% em 10 s): nada', () => {
+        const r = rng(2);
+        const frames = [...warm(r), ...Array.from({ length: 40 }, (_, i) => frame(bg, r, { gain: 1 - 0.45 * (i / 39) }))];
+        expect(run(new MotionDetector(80, 2000), frames)).toEqual([]);
     });
 
-    it('troca de luz da cena inteira não é movimento', () => {
-        const d = new MotionDetector(80, 2000);
-        let t = warm(d, 0);
-        for (let i = 0; i < 6; i++) expect(d.push(flat(200), (t += 250))).toBeNull();
-        expect(d.isActive).toBe(false);
+    it('câmera reajusta a exposição de uma vez (+35% e +12): nada', () => {
+        const r = rng(3);
+        const frames = [...warm(r), ...Array.from({ length: 20 }, () => frame(bg, r, { gain: 1.35, offset: 12 }))];
+        expect(run(new MotionDetector(80, 2000), frames)).toEqual([]);
     });
 
-    it('quadro de tamanho errado é ignorado', () => {
-        const d = new MotionDetector(50, 2000);
-        expect(d.push(new Uint8Array(10))).toBeNull();
+    it('infravermelho liga (imagem inteira troca): nada', () => {
+        const r = rng(4);
+        const inverted = bg.map(v => 255 - v);
+        const frames = [...warm(r), ...Array.from({ length: 20 }, () => frame(inverted, r))];
+        expect(run(new MotionDetector(80, 2000), frames)).toEqual([]);
     });
 
-    it('flush fecha o evento aberto', () => {
-        const d = new MotionDetector(50, 60000);
-        let t = warm(d, 0);
-        for (let i = 0; i < 6; i++) d.push(withBox(10 + i * 10, 20), (t += 250));
-        expect(d.isActive).toBe(true);
-        expect(d.flush(t + 1000)?.type).toBe('end');
-        expect(d.isActive).toBe(false);
+    it('pessoa pequena e longe (24x60 px) andando: detecta, com a caixa no lugar certo', () => {
+        const r = rng(5);
+        const frames = [...warm(r), ...Array.from({ length: 12 }, (_, i) => frame(bg, r, { objs: [{ x: 400 + i * 6, y: 200, w: 24, h: 60, color: [60, 80, 200] }] }))];
+        const ch = run(new MotionDetector(50, 2000), frames);
+        expect(ch[0]?.type).toBe('start');
+        const box = (ch[0] as { box: number[] }).box;
+        expect(box[0]).toBeGreaterThan(0.55);
+        expect(box[0]).toBeLessThan(0.72);
+        expect(box[1]).toBeGreaterThan(0.45);
     });
 
-    it('mais sensível = limiares menores', () => {
-        const lo = thresholds(10), hi = thresholds(90);
-        expect(hi.pixel).toBeLessThan(lo.pixel);
-        expect(hi.area).toBeLessThan(lo.area);
+    it('carro grande e rápido (300x200 px, atravessa em 1 s): detecta já no primeiro quadro', () => {
+        const r = rng(6);
+        const frames = [...warm(r), ...[0, 1, 2, 3].map(i => frame(bg, r, { objs: [{ x: -300 + i * 300, y: 140, w: 300, h: 200, color: [30, 30, 230] }] })), ...warm(r, 4)];
+        const ch = run(new MotionDetector(20, 2000), frames);
+        expect(ch[0]?.type).toBe('start');
+        expect(ch[0].i).toBe(13); // 12: ainda fora da imagem; 13: primeiro quadro em que aparece
+    });
+
+    it('carro enorme de perto (60% da imagem) junto com reajuste de exposição: detecta (antes era "troca de luz")', () => {
+        const r = rng(7);
+        const frames = [...warm(r), ...[0, 1, 2].map(i => frame(bg, r, { gain: 0.8, objs: [{ x: 40 + i * 20, y: 40, w: 480, h: 290, color: [200, 200, 200] }] }))];
+        const ch = run(new MotionDetector(20, 2000), frames);
+        expect(ch[0]?.type).toBe('start');
+    });
+
+    it('folhas balançando sem parar: param de disparar sozinhas, e a pessoa ao lado continua sendo vista', () => {
+        const r = rng(8);
+        const det = new MotionDetector(50, 1000);
+        // 2 min de folhas
+        const leaves = Array.from({ length: 480 }, () => frame(bg, r, { leaves: true }));
+        const ch1 = run(det, [...warm(r), ...leaves]);
+        const lastStart = ch1.filter(c => c.type === 'start').at(-1)?.i ?? -1;
+        const lastEnd = ch1.filter(c => c.type === 'end').at(-1)?.i ?? -1;
+        expect(lastEnd).toBeGreaterThan(lastStart); // terminou e não recomeçou
+        expect(lastStart).toBeLessThan(12 + 200); // parou de disparar em menos de ~50 s
+        // pessoa passando do outro lado da imagem
+        const person = Array.from({ length: 8 }, (_, i) => frame(bg, r, { leaves: true, objs: [{ x: 450 + i * 8, y: 180, w: 30, h: 80, color: [40, 160, 40] }] }));
+        const ch2 = run(det, person, 1e6);
+        expect(ch2[0]?.type).toBe('start');
+    }, 60_000);
+
+    it('fecha depois de postSeconds sem objeto', () => {
+        const r = rng(9);
+        const frames = [...warm(r), ...Array.from({ length: 4 }, (_, i) => frame(bg, r, { objs: [{ x: 100 + i * 15, y: 100, w: 60, h: 120, color: [200, 50, 50] }] })), ...warm(r, 20)];
+        const ch = run(new MotionDetector(50, 2000), frames);
+        expect(ch.map(c => c.type)).toEqual(['start', 'end']);
+        expect(ch[1].i - 15).toBeGreaterThanOrEqual(8); // 2 s = 8 quadros depois do último com objeto
     });
 });

@@ -25,3 +25,7 @@ packages/db/src/generated/
 
 # decodificador H.265 copiado do node_modules na build (scripts/copy-hevc.mjs)
 apps/web/public/hevc/vendor/
+
+# modelo da IA (baixado por apps/recorder/scripts/fetch-model.mjs)
+apps/recorder/models/
+apps/recorder/.scratch/

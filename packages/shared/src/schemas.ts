@@ -5,7 +5,7 @@
  * 2026.12.14 - Validação (zod) das entradas da API. O front usa os mesmos esquemas nos formulários.
  */
 import { z } from 'zod';
-import { RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
+import { OBJECT_LABELS, RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
 import { RTSP_TRANSPORTS } from './presets';
 import { SETTINGS_SCHEMA } from './settings';
 
@@ -73,6 +73,8 @@ export const zodSchema_cameraSave = z.object({
     retentionDays: z.number().int().min(1).max(3650).nullable().optional(),
     motionEnabled: z.boolean().default(true),
     motionSensitivity: z.number().int().min(1).max(100).default(50),
+    /** o que vira evento (pelo menos um) */
+    detectLabels: z.array(z.enum(OBJECT_LABELS)).min(1, 'Escolha pelo menos um tipo de movimento').default([...OBJECT_LABELS]),
     preSeconds: z.number().int().min(0).max(60).default(5),
     postSeconds: z.number().int().min(2).max(300).default(10),
 });

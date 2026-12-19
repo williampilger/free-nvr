@@ -5,6 +5,7 @@
  * 2026.12.14 - Lê as câmeras ativas do banco no formato do recorder
  */
 import { prisma } from '@nvr/db';
+import { parseDetectLabels } from '@nvr/shared';
 import type { CamConfig } from './camera';
 import type { StreamSpec } from './go2rtc';
 
@@ -17,7 +18,7 @@ export async function loadCameras(): Promise<{ all: CamConfig[], enabled: CamCon
     });
     const all = rows.map(r => ({
         id: r.id, name: r.name, sourceMain: r.sourceMain, sourceSub: r.sourceSub, recordMode: r.recordMode, recordAudio: r.recordAudio,
-        transcode: r.transcode, streamMode: r.streamMode, motionEnabled: r.motionEnabled, motionSensitivity: r.motionSensitivity, preSeconds: r.preSeconds, postSeconds: r.postSeconds,
+        transcode: r.transcode, streamMode: r.streamMode, motionEnabled: r.motionEnabled, motionSensitivity: r.motionSensitivity, detectLabels: parseDetectLabels(r.detectLabels), preSeconds: r.preSeconds, postSeconds: r.postSeconds,
         manual: r.Events.length > 0,
     }));
     const enabledIds = new Set(rows.filter(r => r.enabled).map(r => r.id));

@@ -9,6 +9,7 @@ import type { EventInfo, SegmentInfo } from '@nvr/shared';
 import { idParam, route } from '@/lib/authenticate';
 import { InputError } from '@/lib/errors';
 import { getVisibleCamera } from '@/server/cameras';
+import { toEventInfo } from '@/server/events';
 
 /** 🔐 ?from=ISO&to=ISO (até 3 dias). Inclui os eventos do intervalo. */
 export const GET = route<{ id: string }>({}, async ({ req, params, auth }) => {
@@ -21,6 +22,6 @@ export const GET = route<{ id: string }>({}, async ({ req, params, auth }) => {
         prisma.event.findMany({ where: { cameraId: c.id, startAt: { lt: to }, OR: [{ endAt: null }, { endAt: { gt: from } }] }, orderBy: { startAt: 'asc' } }),
     ]);
     const segments: SegmentInfo[] = segs.map(s => ({ id: s.id, startAt: s.startAt.toISOString(), endAt: s.endAt.toISOString(), sizeBytes: s.sizeBytes, hasMotion: s.hasMotion, keep: s.keep, quality: s.quality === 'sub' ? 'sub' : 'main' }));
-    const events: EventInfo[] = evs.map(e => ({ id: e.id, cameraId: c.id, cameraName: c.name, type: e.type, startAt: e.startAt.toISOString(), endAt: e.endAt?.toISOString() ?? null, score: e.score, hasSnapshot: !!e.snapshot }));
+    const events: EventInfo[] = evs.map(e => toEventInfo(e, c.name));
     return { segments, events };
 });

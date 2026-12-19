@@ -129,7 +129,8 @@ const API = {
         days: (cameraIds: number[], start: Date, days: number, signal?: AbortSignal) => basicFetch<RecordingDays>('GET', `recordings/days?cameraIds=${cameraIds.join(',')}&start=${start.getTime()}&days=${days}`, undefined, { signal, alertError: false }),
     },
     events: {
-        list: (q: { cameraId?: number, before?: string, from?: string, limit?: number }) => {
+        /** labels: "person,vehicle" (vazio = todos) */
+        list: (q: { cameraId?: number, before?: string, from?: string, limit?: number, labels?: string }) => {
             const p = new URLSearchParams();
             for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
             return basicFetch<{ events: EventInfo[], hasMore: boolean }>('GET', `events?${p}`);

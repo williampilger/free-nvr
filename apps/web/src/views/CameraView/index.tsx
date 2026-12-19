@@ -23,6 +23,7 @@ import { toast } from 'react-toastify';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
+import { LabelChip } from '@/components/ObjectLabel';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
 import { useDesktop } from '@/components/useMediaQuery';
@@ -240,6 +241,10 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     const prevEvent = [...sortedEvents].reverse().find(e => new Date(e.startAt).getTime() < ref - 3000);
     const nextEvent = sortedEvents.find(e => new Date(e.startAt).getTime() > ref + 1000);
     const goEvent = (e: EventInfo | undefined) => { if (e) seek(new Date(e.startAt).getTime() - 3000); };
+    /** movimento identificado no ponto que está tocando (selo no vídeo) */
+    const atEvent = !live && position !== null
+        ? sortedEvents.find(e => e.type === 'motion' && e.label && new Date(e.startAt).getTime() - 1000 <= position && position <= (e.endAt ? new Date(e.endAt).getTime() : Date.now()) + 1000)
+        : undefined;
     const shiftDay = (d: number) => {
         const nd = new Date(day.getTime() + d * 86_400_000 + 3600_000);
         if (nd.getTime() > Date.now()) return;
@@ -308,6 +313,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     {!live && seg && soft && <span className="chip bg-overlay text-ink-muted" title="O navegador não decodifica este vídeo (H.265): o app decodifica por conta própria, sem som">H.265 no app</span>}
                     {!live && seg?.quality === 'sub' && <span className="chip bg-warn text-ink-inverse" title="A imagem principal não estava disponível neste trecho">Baixa definição</span>}
                     {!live && rate !== 1 && <span className="chip bg-overlay-strong text-ink">{rate}x</span>}
+                    {atEvent?.label && <LabelChip label={atEvent.label} />}
                 </div>
             </div>
 

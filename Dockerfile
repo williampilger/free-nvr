@@ -35,7 +35,17 @@ COPY apps/web/package.json apps/web/
 COPY apps/recorder/package.json apps/recorder/
 COPY packages/db/package.json packages/db/
 COPY packages/shared/package.json packages/shared/
-RUN npm ci
+# onnxruntime-node (IA): sem baixar os binários de GPU no install, e só o da plataforma da imagem (o pacote traz
+# Windows, macOS e Linux: ~300 MB a menos)
+ENV ONNXRUNTIME_NODE_INSTALL=skip
+RUN npm ci \
+    && node -e "const fs=require('fs'),d='node_modules/onnxruntime-node/bin/napi-v6',k=process.platform+'/'+process.arch;if(fs.existsSync(d))for(const o of fs.readdirSync(d))for(const a of fs.readdirSync(d+'/'+o))if(o+'/'+a!==k)fs.rmSync(d+'/'+o+'/'+a,{recursive:true})"
+
+# ─── Modelo da IA (baixado da release oficial e conferido pelo sha256 do models.json) ──
+FROM base AS model
+COPY apps/recorder/models.json /m/models.json
+COPY apps/recorder/scripts/fetch-model.mjs /m/scripts/fetch-model.mjs
+RUN node /m/scripts/fetch-model.mjs /m/models
 
 # ─── Código + Prisma Client (o `app` sai daqui: não depende do build do Next) ─
 FROM deps AS source
@@ -60,6 +70,7 @@ COPY --from=source /app/package.json /app/package-lock.json ./
 COPY --from=source /app/node_modules ./node_modules
 COPY --from=source /app/packages ./packages
 COPY --from=source /app/apps/recorder ./apps/recorder
+COPY --from=model /m/models ./apps/recorder/models
 WORKDIR /app/apps/recorder
 CMD ["node", "--import", "tsx", "src/index.ts"]
 

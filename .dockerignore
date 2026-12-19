@@ -11,3 +11,5 @@ node_modules
 coverage
 *.tsbuildinfo
 packages/db/src/generated
+apps/recorder/models
+apps/recorder/.scratch

@@ -26,22 +26,29 @@
  *   - a foto mais recente (1 por segundo, ~640 px) em <gravações>/<id>/live.jpg, gravada de forma atômica. A web
  *     mostra essa foto NA HORA ao abrir o app: o go2rtc não guarda o último quadro-chave, então quem chega agora
  *     esperaria o próximo (segundos, em câmeras como a Yoosee);
- *   - os quadros pequenos em cinza para o MotionDetector (só usados quando a detecção está ligada).
+ *   - o quadro de análise (640x360 colorido, ~4/s) para o MotionDetector e para a IA (só usado com a detecção ligada).
  *   Ficar sempre ligado também mantém a conexão secundária com a câmera aberta: a grade do ao vivo não reconecta.
- * MOVIMENTO: cada movimento vira um evento, com a foto do olheiro em <gravações>/<id>/events/<evento>.jpg.
+ * MOVIMENTO: a gravação começa no primeiro quadro com movimento. A IA (ai.ts) olha o quadro de análise, ~1 vez por
+ *   segundo até identificar e depois a cada 3 s, e o Judge (judge.ts) decide se vira evento e com que rótulo (pessoa,
+ *   veículo, animal, outro), conforme o que a câmera aceita. Descartado: não vira evento e, no modo "events", os
+ *   trechos não ficam (luz, sombra, folhas). A foto do evento é o quadro em que a IA achou o rótulo (a caixa casa com
+ *   ela), em <gravações>/<id>/events/<evento>.jpg.
  *   O olheiro lê a imagem preferida do modo e, se ela parar, a outra (e tenta voltar a cada 2 min).
  *   No modo "events", os trechos sem movimento são apagados depois (retention.ts).
  * MANUAL (2026.12.16): o botão Gravar do ao vivo abre um evento "manual". Enquanto ele está aberto a gravação roda
  *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
  */
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, recordingsDir } from '@nvr/db';
-import { liveSnapshotRel, streamName, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
+import { liveSnapshotRel, streamName, type ObjectLabel, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
+import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W, objectDetector, type Box } from './ai';
 import ENV, { go2rtcRtsp } from './env';
 import { fileDuration, lastLine, Supervised } from './ffmpeg';
 import LogSystem from './log';
-import { MOTION_FRAME_BYTES, MOTION_H, MOTION_W, MotionDetector, type MotionChange } from './motion';
+import { Judge, Stationary } from './judge';
+import { MotionDetector, type MotionChange } from './motion';
 import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
 import { coveredBy } from './timeline';
 
@@ -56,6 +63,8 @@ export type CamConfig = {
     streamMode: StreamMode;
     motionEnabled: boolean;
     motionSensitivity: number;
+    /** o que vira evento (o resto do movimento é descartado) */
+    detectLabels: ObjectLabel[];
     preSeconds: number;
     postSeconds: number;
     /** gravação manual em andamento */
@@ -92,25 +101,61 @@ export const recordKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourc
 export const records = (c: CamConfig) => c.recordMode !== 'off' || c.manual;
 /** o olheiro só reinicia quando muda a fonte que ele lê */
 export const watcherKey = (c: CamConfig) => JSON.stringify([c.sourceMain, c.sourceSub, c.streamMode]);
-export const motionKey = (c: CamConfig) => JSON.stringify([c.recordMode, c.motionEnabled, c.motionSensitivity, c.postSeconds]);
+export const motionKey = (c: CamConfig) => JSON.stringify([c.recordMode, c.motionEnabled, c.motionSensitivity, c.postSeconds, c.detectLabels]);
 /** no modo "events" a detecção é obrigatória */
 export const needsMotion = (c: CamConfig) => c.motionEnabled || c.recordMode === 'events';
 
 export const LIVE_SNAPSHOT_WIDTH = 640;
 
+type Candidate = {
+    judge: Judge;
+    startAt: Date;
+    /** evento no banco (null = ainda não: espera a IA identificar algo que a câmera aceita) */
+    eventId: number | null;
+    /** criação do evento em andamento */
+    creating: Promise<void> | null;
+    /** análise em andamento (o fim do movimento espera por ela) */
+    inflight: Promise<void> | null;
+    nextAt: number;
+};
+
+/** máximo de análises por movimento (movimento longo: a IA não fica rodando sem parar) */
+const MAX_ANALYSES = 24;
+
 
 /**
  * Argumentos do ffmpeg do olheiro: uma leitura da câmera, duas saídas
- *  1. quadros pequenos em cinza para a detecção de movimento (stdout)
+ *  1. o quadro de análise (640x360 BGR, proporção mantida com faixa cinza) para o movimento e a IA (stdout)
  *  2. a foto mais recente, 1 por segundo, sobrescrita de forma atômica (o leitor nunca pega o arquivo pela metade)
  */
 export function watcherArgs(input: string, motionFps: number, jpgPath: string): string[] {
     return [
         '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
         '-rtsp_transport', 'tcp', '-timeout', '10000000', '-i', input,
-        '-map', '0:v:0', '-an', '-vf', `fps=${motionFps},scale=${MOTION_W}:${MOTION_H},format=gray,boxblur=1:1`, '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
+        '-map', '0:v:0', '-an', '-vf', `fps=${motionFps},scale=${ANALYSIS_W}:${ANALYSIS_H}:force_original_aspect_ratio=decrease,pad=${ANALYSIS_W}:${ANALYSIS_H}:-1:-1:color=0x727272`,
+        '-f', 'rawvideo', '-pix_fmt', 'bgr24', 'pipe:1',
         '-map', '0:v:0', '-an', '-vf', `fps=1,scale=${LIVE_SNAPSHOT_WIDTH}:-2`, '-q:v', '5', '-f', 'image2', '-update', '1', '-atomic_writing', '1', jpgPath,
     ];
+}
+
+/** quadro de análise (BGR) -> JPEG, pelo ffmpeg. false se falhar */
+function encodeJpeg(frame: Uint8Array, file: string): Promise<boolean> {
+    return new Promise(resolve => {
+        const tmp = `${file}.tmp.jpg`;
+        const p = spawn(ENV.FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', `${ANALYSIS_W}x${ANALYSIS_H}`, '-i', 'pipe:0', '-frames:v', '1', '-q:v', '4', tmp], { stdio: ['pipe', 'ignore', 'ignore'] });
+        const t = setTimeout(() => p.kill('SIGKILL'), 10_000);
+        p.on('error', () => { clearTimeout(t); resolve(false); });
+        p.on('close', code => {
+            clearTimeout(t);
+            try {
+                if (code === 0) { fs.renameSync(tmp, file); resolve(true); return; }
+            } catch { /* cai no false */ }
+            fs.rmSync(tmp, { force: true });
+            resolve(false);
+        });
+        p.stdin.on('error', () => undefined);
+        p.stdin.end(frame);
+    });
 }
 
 export class CameraWorker {
@@ -125,7 +170,11 @@ export class CameraWorker {
     private frameBuf: Buffer = Buffer.alloc(0);
     private lastFrameAt = 0;
     private motError: string | null = null;
-    private activeEvent: { id: number, startAt: Date } | null = null;
+    /** movimento em andamento: o que a IA viu até agora e o evento (se já existe) */
+    private cand: Candidate | null = null;
+    /** último quadro de análise (a IA e a foto do evento usam) */
+    private lastFrame: Uint8Array | null = null;
+    private stationary = new Stationary();
     /** caminhos (relativos) já no índice */
     private indexed = new Set<string>();
     private indexing = false;
@@ -445,50 +494,128 @@ export class CameraWorker {
 
     private onFrames(chunk: Buffer) {
         this.frameBuf = this.frameBuf.length ? Buffer.concat([this.frameBuf, chunk]) : chunk;
-        while (this.frameBuf.length >= MOTION_FRAME_BYTES) {
-            const frame = this.frameBuf.subarray(0, MOTION_FRAME_BYTES);
-            this.frameBuf = this.frameBuf.subarray(MOTION_FRAME_BYTES);
+        while (this.frameBuf.length >= ANALYSIS_FRAME_BYTES) {
+            // cópia: o quadro fica guardado para a IA e a foto (o buffer de leitura é reaproveitado)
+            const frame = Uint8Array.prototype.slice.call(this.frameBuf, 0, ANALYSIS_FRAME_BYTES);
+            this.frameBuf = this.frameBuf.subarray(ANALYSIS_FRAME_BYTES);
             this.lastFrameAt = Date.now();
+            this.lastFrame = frame;
             const ch = this.detector?.push(frame);
             if (ch?.type === 'start') void this.startMotion(ch);
             else if (ch?.type === 'end') void this.endMotion(ch);
         }
+        if (this.cand) this.analyze();
     }
 
-    private async startMotion(ch: MotionChange) {
+    private async startMotion(ch: Extract<MotionChange, { type: 'start' }>) {
         const startAt = new Date(ch.at - 2000 / ENV.MOTION_FPS);
-        try {
-            const ev = await prisma.event.create({ data: { cameraId: this.id, type: 'motion', startAt, score: ch.score } });
-            this.activeEvent = { id: ev.id, startAt };
-            this.status.motion = true;
-            // modo standard: a principal é chamada AGORA (a secundária já está gravando enquanto ela conecta)
-            void this.control();
-            LogSystem.debug(261214120107, `movimento (${(ch.score * 100).toFixed(1)}% da imagem)`, { cameraId: this.id });
-            // foto do evento: a do olheiro, que já está em disco (pedir ao go2rtc espera um quadro-chave e falha se a
-            // principal estiver fora)
-            const live = path.join(recordingsDir(), liveSnapshotRel(this.id));
-            if (fs.existsSync(live)) {
-                const rel = `${this.id}/events/${ev.id}.jpg`;
-                fs.mkdirSync(path.join(this.dir, 'events'), { recursive: true });
-                fs.copyFileSync(live, path.join(recordingsDir(), rel));
-                await prisma.event.update({ where: { id: ev.id }, data: { snapshot: rel } });
+        const judge = new Judge(this.cfg.detectLabels, ENV.AI && objectDetector.available);
+        const c: Candidate = { judge, startAt, eventId: null, creating: null, inflight: null, nextAt: 0 };
+        this.cand = c;
+        // grava JÁ (a IA decide depois se fica): no modo standard a principal é chamada agora
+        this.status.motion = true;
+        void this.control();
+        LogSystem.debug(261214120107, `movimento (${(ch.score * 100).toFixed(1)}% da imagem)`, { cameraId: this.id });
+        if (judge.earlyEvent) await this.ensureEvent(c, null, this.lastFrame, ch.score);
+        this.analyze();
+    }
+
+    /** pede uma análise à IA (se é a hora e não há outra em andamento) */
+    private analyze() {
+        const c = this.cand;
+        const frame = this.lastFrame;
+        if (!c || !c.judge.aiOn || c.inflight || !frame || Date.now() < c.nextAt || c.judge.analyses >= MAX_ANALYSES) return;
+        const box = this.detector?.box ?? null;
+        c.inflight = (async () => {
+            const dets = await objectDetector.detect(this.id, frame, box);
+            const now = Date.now();
+            if (!dets) { c.nextAt = now + 500; return; }
+            const better = c.judge.add(dets, box, this.stationary, now);
+            c.nextAt = now + (c.judge.confirmed ? 3000 : 1000);
+            if (better) {
+                LogSystem.debug(261219090104, `identificado: ${better.label} (${(better.score * 100).toFixed(0)}%)`, { cameraId: this.id });
+                if (c.eventId === null) await this.ensureEvent(c, better, frame, 0);
+                else await this.labelEvent(c, better, frame);
             }
+        })().catch(e => {
+            LogSystem.warn(261219090105, `análise do movimento: ${(e as Error).message}`, { cameraId: this.id });
+        }).finally(() => { c.inflight = null; });
+    }
+
+    /** cria o evento do movimento (uma vez só), com a foto do quadro */
+    private async ensureEvent(c: Candidate, best: { label: ObjectLabel, box: Box } | null, frame: Uint8Array | null, score: number) {
+        if (c.eventId !== null) return;
+        if (c.creating) { await c.creating; return; }
+        c.creating = (async () => {
+            try {
+                const ev = await prisma.event.create({
+                    data: { cameraId: this.id, type: 'motion', startAt: c.startAt, score, label: best?.label ?? null, box: best ? JSON.stringify(best.box) : null },
+                });
+                c.eventId = ev.id;
+                const rel = await this.saveSnapshot(ev.id, frame);
+                if (rel) await prisma.event.update({ where: { id: ev.id }, data: { snapshot: rel } });
+            } catch (e) {
+                LogSystem.error(261214120108, `evento de movimento: ${(e as Error).message}`, { cameraId: this.id });
+            }
+        })();
+        await c.creating;
+    }
+
+    /** rótulo melhor apareceu: atualiza o evento e a foto (para a caixa casar com ela) */
+    private async labelEvent(c: Candidate, best: { label: ObjectLabel, box: Box }, frame: Uint8Array) {
+        if (c.creating) await c.creating;
+        if (c.eventId === null) return;
+        try {
+            const rel = await this.saveSnapshot(c.eventId, frame);
+            await prisma.event.update({ where: { id: c.eventId }, data: { label: best.label, box: JSON.stringify(best.box), ...(rel ? { snapshot: rel } : {}) } });
         } catch (e) {
-            LogSystem.error(261214120108, `evento de movimento: ${(e as Error).message}`, { cameraId: this.id });
+            LogSystem.warn(261219090106, `rótulo do evento: ${(e as Error).message}`, { cameraId: this.id });
         }
     }
 
+    /** foto do evento: o quadro de análise em JPEG (ou, sem ele, a foto ao vivo) */
+    private async saveSnapshot(eventId: number, frame: Uint8Array | null): Promise<string | null> {
+        const rel = `${this.id}/events/${eventId}.jpg`;
+        const abs = path.join(recordingsDir(), rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        if (frame && await encodeJpeg(frame, abs)) return rel;
+        const live = path.join(recordingsDir(), liveSnapshotRel(this.id));
+        if (!fs.existsSync(live)) return null;
+        fs.copyFileSync(live, abs);
+        return rel;
+    }
+
     private async endMotion(ch: MotionChange | null) {
-        const ev = this.activeEvent;
+        const c = this.cand;
         this.status.motion = false;
-        if (!ch || !ev) return;
-        this.activeEvent = null;
+        if (!ch || !c) return;
+        this.cand = null;
+        // a análise que estava rodando ainda conta (movimento curto: às vezes é a única)
+        await c.inflight;
+        if (c.creating) await c.creating;
+        const v = c.judge.verdict();
         try {
-            const endAt = new Date(Math.max(ch.at, ev.startAt.getTime() + 1000));
-            await prisma.event.update({ where: { id: ev.id }, data: { endAt, score: ch.score } });
+            if (!v.keep) {
+                if (c.eventId !== null) {
+                    await prisma.event.delete({ where: { id: c.eventId } }).catch(() => undefined);
+                    fs.rmSync(path.join(this.dir, 'events', `${c.eventId}.jpg`), { force: true });
+                }
+                const seen = Object.keys(v.labels).join(', ') || 'nada';
+                LogSystem.debug(261219090107, `movimento descartado (a IA viu: ${seen})`, { cameraId: this.id });
+                return;
+            }
+            // só chega aqui sem evento quando ele não foi criado antes (sem IA): foto do último quadro, sem caixa
+            if (c.eventId === null) await this.ensureEvent(c, null, this.lastFrame, ch.score);
+            if (c.eventId === null) return;
+            const endAt = new Date(Math.max(ch.at, c.startAt.getTime() + 1000));
+            await prisma.event.update({
+                where: { id: c.eventId },
+                // a caixa fica a que foi gravada com a foto (mesmo quadro)
+                data: { endAt, score: ch.score, label: v.label, labels: Object.keys(v.labels).length ? JSON.stringify(v.labels) : null },
+            });
             // trechos já no índice que encostam no movimento (com a margem) ficam marcados
             await prisma.segment.updateMany({
-                where: { cameraId: this.id, startAt: { lte: new Date(endAt.getTime() + this.cfg.postSeconds * 1000) }, endAt: { gte: new Date(ev.startAt.getTime() - this.cfg.preSeconds * 1000) } },
+                where: { cameraId: this.id, startAt: { lte: new Date(endAt.getTime() + this.cfg.postSeconds * 1000) }, endAt: { gte: new Date(c.startAt.getTime() - this.cfg.preSeconds * 1000) } },
                 data: { hasMotion: true },
             });
         } catch (e) {
@@ -537,6 +664,10 @@ export class CameraWorker {
         } else if (wantsMot && watchOnBackup) {
             state = 'degraded';
             error = `Detecção pela imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'}: a ${this.watchQuality === 'main' ? 'secundária' : 'principal'} parou de mandar imagem`;
+        } else if (wantsMot && ENV.AI && !objectDetector.available && objectDetector.error !== 'carregando') {
+            // sem IA não se descarta nada: grava todo movimento, sem rótulo
+            state = 'degraded';
+            error = `Identificação por IA indisponível (${objectDetector.error}): gravando todo movimento, sem dizer o que foi`;
         }
         // REC = o que está sendo gravado agora vai ficar guardado. No modo "events" grava sem parar e a limpeza apaga
         // depois o que não teve movimento: aí só é REC durante o movimento (o detector já inclui os segundos depois).

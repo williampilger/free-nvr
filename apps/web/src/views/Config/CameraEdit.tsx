@@ -18,16 +18,18 @@ import { useEffect, useMemo, useState } from 'react';
 import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdSave } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import {
+    OBJECT_LABEL_NAME, OBJECT_LABELS,
     CAMERA_PRESETS, STREAM_MODE_HINT, STREAM_MODE_LABEL, STREAM_MODES, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, RTSP_TRANSPORT_LABEL, RTSP_TRANSPORTS, TRANSCODE_LABEL, TRANSCODES,
     TRANSPORT_FIELD_LABEL, buildSources, presetByKey, presetUsesRtsp, redactUrl, transportOf, withRtspTransport,
     type CameraSaveData, type RtspTransport, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
 } from '@nvr/shared';
 import API from '@/api';
+import { OBJECT_ICON } from '@/components/ObjectLabel';
 import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, Select, Spinner, useConfirm } from '@/components/ui';
 
 const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connection'> = {
     name: '', enabled: true, recordMode: 'continuous', recordAudio: true, transcode: 'copy', streamMode: 'standard', retentionDays: null,
-    motionEnabled: true, motionSensitivity: 50, preSeconds: 5, postSeconds: 10,
+    motionEnabled: true, motionSensitivity: 50, detectLabels: [...OBJECT_LABELS], preSeconds: 5, postSeconds: 10,
 };
 
 const withDefaults = (key: string, base: Partial<ConnectionValues> = {}): ConnectionValues => {
@@ -58,7 +60,7 @@ export default function CameraEditView({ id }: { id: number | null }) {
         void API.cameras.get(id).then(r => {
             if (!r.success) { router.replace('/config/cameras'); return; }
             const c = r.data.camera;
-            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
+            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
             const cv = c.connection ? withDefaults(c.connection.preset, c.connection) : withDefaults('custom', { url: c.sourceMain, subUrl: c.sourceSub ?? '' });
             setConn(cv);
             const built = buildSources(cv);
@@ -272,7 +274,26 @@ export default function CameraEditView({ id }: { id: number | null }) {
                         label="Detectar movimento" hint={events ? 'Obrigatório no modo "gravar só quando houver movimento"' : 'Marca os movimentos na linha do tempo e na tela Eventos'} />
                     {(form.motionEnabled || events) && (
                         <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                            <Field label={`Sensibilidade: ${form.motionSensitivity}`} hint="Muitos alarmes falsos (vento, chuva)? Diminua." className="sm:col-span-3">
+                            <Field label="Registrar movimento de" className="sm:col-span-3"
+                                hint={form.detectLabels.includes('other')
+                                    ? 'A IA identifica o que se moveu e marca cada evento. “Outro” = movimento sem pessoa, veículo nem animal (luz, sombra, folhas, chuva): desmarque para descartar esses alarmes.'
+                                    : 'Movimento em que a IA não achar um destes é descartado: não vira evento' + (events ? ' nem fica gravado.' : '.')}>
+                                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Tipos de movimento registrados">
+                                    {OBJECT_LABELS.map(l => {
+                                        const on = form.detectLabels.includes(l);
+                                        const Icon = OBJECT_ICON[l];
+                                        return (
+                                            <button key={l} type="button" aria-pressed={on} className={`btn ${on ? 'btn-primary' : ''}`}
+                                                disabled={on && form.detectLabels.length === 1} title={on && form.detectLabels.length === 1 ? 'Pelo menos um tipo' : undefined}
+                                                onClick={() => setF({ detectLabels: on ? form.detectLabels.filter(x => x !== l) : OBJECT_LABELS.filter(x => x === l || form.detectLabels.includes(x)) })}>
+                                                <Icon /> {OBJECT_LABEL_NAME[l]}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </Field>
+                            <Field label={`Sensibilidade: ${form.motionSensitivity}`} className="sm:col-span-3"
+                                hint="Tamanho mínimo do que se move. Mudança de luz já é descontada; para alarme de luz, sombra ou folhas, desmarque “Outro” acima em vez de baixar a sensibilidade.">
                                 <input type="range" min={1} max={100} value={form.motionSensitivity} onChange={e => setF({ motionSensitivity: Number(e.target.value) })} className="w-full accent-accent" />
                             </Field>
                             {events && <Field label="Segundos antes" hint="Gravados antes do movimento"><NumberInput value={form.preSeconds} onChange={v => setF({ preSeconds: v ?? 5 })} min={0} max={60} /></Field>}

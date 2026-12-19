@@ -146,6 +146,8 @@ model Camera {
   motionEnabled     Boolean    @default(true) @map("motion_enabled")
   /// 1 (pouco sensível) a 100 (muito sensível)
   motionSensitivity Int        @default(50) @map("motion_sensitivity")
+  /// o que vira evento (separado por vírgula): person, vehicle, animal, other (other = movimento sem nada identificado)
+  detectLabels      String     @default("person,vehicle,animal,other") @map("detect_labels")
   /// segundos guardados antes/depois do movimento (modo events)
   preSeconds        Int        @default(5) @map("pre_seconds")
   postSeconds       Int        @default(10) @map("post_seconds")
@@ -214,6 +216,12 @@ model Event {
   /// maior fração da imagem que mudou (0..1)
   score    Float     @default(0)
   snapshot String?
+  /// o que foi identificado: person | vehicle | animal | other (null = sem IA)
+  label    String?
+  /// tudo o que a IA viu, com a maior confiança de cada: {"person":0.91,"vehicle":0.6}
+  labels   String?
+  /// caixa do rótulo principal na foto, normalizada: [x, y, largura, altura]
+  box      String?
 
   Camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
 

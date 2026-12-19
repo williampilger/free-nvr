@@ -4,7 +4,7 @@
  *
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  */
-import type { Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
+import type { ObjectLabel, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
 import type { Settings, SettingKey } from './settings';
 
@@ -57,6 +57,7 @@ export type CameraDetail = CameraInfo & {
     streamMode: StreamMode;
     retentionDays: number | null;
     motionSensitivity: number;
+    detectLabels: ObjectLabel[];
     preSeconds: number;
     postSeconds: number;
 };
@@ -65,7 +66,13 @@ export type CameraDetail = CameraInfo & {
 export type SegmentInfo = { id: number, startAt: string, endAt: string, sizeBytes: number, hasMotion: boolean, keep: boolean, quality: Quality };
 
 /** motion: movimento detectado | manual: gravação manual (endAt null = ainda gravando) */
-export type EventInfo = { id: number, cameraId: number, cameraName: string, type: 'motion' | 'manual', startAt: string, endAt: string | null, score: number, hasSnapshot: boolean };
+export type EventInfo = {
+    id: number, cameraId: number, cameraName: string, type: 'motion' | 'manual', startAt: string, endAt: string | null, score: number, hasSnapshot: boolean,
+    /** o que a IA identificou (null = sem IA ou gravação manual) */
+    label: ObjectLabel | null,
+    /** caixa do rótulo na foto, normalizada [x, y, largura, altura] */
+    box: [number, number, number, number] | null,
+};
 
 /** gravação manual: em andamento desde (ISO) e, ao parar, a exportação criada para baixar */
 export type ManualResult = { manualSince: string | null, exportId: number | null };

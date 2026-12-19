@@ -7,7 +7,7 @@
  */
 import 'server-only';
 import { bumpConfigRev, prisma, type Camera, type CameraStatus } from '@nvr/db';
-import type { CameraDetail, CameraInfo, CameraSaveData, CameraStatusInfo, ConnectionValues } from '@nvr/shared';
+import { parseDetectLabels, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraStatusInfo, type ConnectionValues } from '@nvr/shared';
 import { canSee, type AuthInfo } from '@/lib/authenticate';
 import { NotFoundError } from '@/lib/errors';
 
@@ -70,6 +70,7 @@ export async function getCameraDetail(id: number): Promise<CameraDetail> {
         streamMode: c.streamMode,
         retentionDays: c.retentionDays,
         motionSensitivity: c.motionSensitivity,
+        detectLabels: parseDetectLabels(c.detectLabels),
         preSeconds: c.preSeconds,
         postSeconds: c.postSeconds,
     };
@@ -89,6 +90,7 @@ const toData = (d: CameraSaveData) => ({
     // gravar só com movimento exige detectar movimento
     motionEnabled: d.motionEnabled || d.recordMode === 'events',
     motionSensitivity: d.motionSensitivity,
+    detectLabels: parseDetectLabels(d.detectLabels.join(',')).join(','),
     preSeconds: d.preSeconds,
     postSeconds: d.postSeconds,
 });
