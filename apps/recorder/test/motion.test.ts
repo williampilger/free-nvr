@@ -3,6 +3,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.19 - Detector de movimento: cenas sintéticas com os casos que davam errado (luz, exposição, carro grande)
+ * 2026.12.20 - Imagem travando: quadros repetidos, travada com folhas, quadro estragado
  */
 import { describe, expect, it } from 'vitest';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W } from '../src/ai';
@@ -138,6 +139,59 @@ describe('MotionDetector', () => {
         const ch2 = run(det, person, 1e6);
         expect(ch2[0]?.type).toBe('start');
     }, 60_000);
+
+    it('quadro estranho isolado repetido pelo fps=4 (câmera mais lenta): nada', () => {
+        const r = rng(10);
+        const odd = frame(bg, r, { objs: [{ x: 300, y: 150, w: 20, h: 60, color: [200, 50, 50] }] });
+        const frames = [...warm(r, 20), odd, odd, odd, ...warm(r, 20)];
+        expect(run(new MotionDetector(50, 2000), frames)).toEqual([]);
+    });
+
+    it('travada de 15 s (cópias do último quadro) com folhas: quando a imagem volta, as folhas não disparam', () => {
+        const r = rng(11);
+        const det = new MotionDetector(50, 1000);
+        // 2 min de folhas: aprende que ali é ruído
+        run(det, [...warm(r), ...Array.from({ length: 480 }, () => frame(bg, r, { leaves: true }))]);
+        const t0 = 1e6;
+        const frozen = frame(bg, r, { leaves: true });
+        const after = Array.from({ length: 40 }, () => frame(bg, r, { leaves: true }));
+        const ch = run(det, [...Array<Uint8Array>(60).fill(frozen), ...after], t0);
+        expect(ch.filter(c => c.type === 'start')).toEqual([]);
+    }, 60_000);
+
+    it('quadro estragado (o ffmpeg avisou): mancha não dispara; depois, pessoa de verdade dispara', () => {
+        const r = rng(12);
+        const det = new MotionDetector(50, 1000);
+        run(det, warm(r, 20));
+        // metade de baixo borrada de cinza por 2 s (8 quadros), avisada pelo ffmpeg
+        const smear = () => {
+            const f = frame(bg, r);
+            for (let i = (ANALYSIS_H / 2) * ANALYSIS_W * 3; i < f.length; i++) f[i] = 128;
+            return f;
+        };
+        const t0 = 20 * 250;
+        det.glitch(t0);
+        const ch1 = run(det, Array.from({ length: 8 }, smear), t0);
+        expect(ch1).toEqual([]);
+        // 5 s depois, imagem boa e uma pessoa
+        const t1 = t0 + 5000;
+        const person = Array.from({ length: 8 }, (_, i) => frame(bg, r, { objs: [{ x: 300 + i * 8, y: 150, w: 40, h: 90, color: [40, 160, 40] }] }));
+        const ch2 = run(det, [...warm(r, 4), ...person], t1);
+        expect(ch2[0]?.type).toBe('start');
+    });
+
+    it('câmera que reclama sempre: os avisos passam a ser ignorados (não fica sem detecção)', () => {
+        const r = rng(13);
+        const det = new MotionDetector(50, 1000);
+        const frames = warm(r, 300); // 75 s
+        frames.forEach((f, i) => { det.glitch(i * 250); det.push(f, i * 250); });
+        expect(det.ignoringGlitches).toBe(true);
+        const t1 = 300 * 250;
+        const person = Array.from({ length: 8 }, (_, i) => frame(bg, r, { objs: [{ x: 300 + i * 8, y: 150, w: 40, h: 90, color: [40, 160, 40] }] }));
+        const out: MotionChange[] = [];
+        person.forEach((f, i) => { det.glitch(t1 + i * 250); const c = det.push(f, t1 + i * 250); if (c) out.push(c); });
+        expect(out[0]?.type).toBe('start');
+    });
 
     it('fecha depois de postSeconds sem objeto', () => {
         const r = rng(9);

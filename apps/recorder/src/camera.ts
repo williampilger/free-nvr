@@ -35,6 +35,10 @@
  *   ela), em <gravações>/<id>/events/<evento>.jpg.
  *   O olheiro lê a imagem preferida do modo e, se ela parar, a outra (e tenta voltar a cada 2 min).
  *   No modo "events", os trechos sem movimento são apagados depois (retention.ts).
+ *   2026.12.20: o olheiro avisa o detector quando o ffmpeg reclama da decodificação (quadro estragado por perda de
+ *   pacote: ver motion.ts). A IA não tem mais teto de análises enquanto nada foi identificado (só fica mais espaçada):
+ *   um movimento falso longo (travada, folhas) gastava as 24 análises e a pessoa que aparecia depois, no mesmo
+ *   movimento, nunca era vista: o movimento era descartado e, no modo "events", os trechos apagados.
  * MANUAL (2026.12.16): o botão Gravar do ao vivo abre um evento "manual". Enquanto ele está aberto a gravação roda
  *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
  */
@@ -119,8 +123,13 @@ type Candidate = {
     nextAt: number;
 };
 
-/** máximo de análises por movimento (movimento longo: a IA não fica rodando sem parar) */
+/** depois de identificado, máximo de análises por movimento (só procura um rótulo mais importante) */
 const MAX_ANALYSES = 24;
+/** espera entre análises: as primeiras, rápido; movimento longo sem nada identificado, a cada 3 s, sem teto */
+const analysisDelay = (j: Judge) => (j.confirmed || j.analyses >= 10 ? 3000 : 1000);
+
+/** linha do stderr do ffmpeg que indica quadro estragado (perda de pacote, decodificação com erro) */
+export const DECODE_TROUBLE = /\[(h264|hevc|h265|mjpeg|rtsp|rtp)\b[^\]]*@|corrupt|conceal|error while decoding|missed \d+ packets|invalid nal|missing picture|could not find ref/i;
 
 
 /**
@@ -182,6 +191,8 @@ export class CameraWorker {
     private indexing = false;
     private lastSegmentAt: Date | null = null;
     private keys = { rec: '', watch: '', mot: '' };
+    /** a detecção está ignorando os avisos de quadro estragado (a câmera reclama quase sempre) */
+    private ignoringGlitches = false;
     private timer: ReturnType<typeof setInterval> | undefined;
     /** desde quando a principal deveria estar gravando e não está (para a mensagem) */
     private mainDownSince = 0;
@@ -488,6 +499,7 @@ export class CameraWorker {
                 return watcherArgs(input, ENV.MOTION_FPS, path.join(recordingsDir(), liveSnapshotRel(this.id)));
             },
             onStdout: chunk => this.onFrames(chunk),
+            onStderrLine: line => { if (DECODE_TROUBLE.test(line)) this.detector?.glitch(); },
             onStart: () => { this.motError = null; this.frameBuf = Buffer.alloc(0); },
             onError: msg => { this.motError = msg; },
             onExit: (code, tail) => {
@@ -532,14 +544,14 @@ export class CameraWorker {
     private analyze() {
         const c = this.cand;
         const frame = this.lastFrame;
-        if (!c || !c.judge.aiOn || c.inflight || !frame || Date.now() < c.nextAt || c.judge.analyses >= MAX_ANALYSES) return;
+        if (!c || !c.judge.aiOn || c.inflight || !frame || Date.now() < c.nextAt || (c.judge.confirmed && c.judge.analyses >= MAX_ANALYSES)) return;
         const box = this.detector?.box ?? null;
         c.inflight = (async () => {
             const dets = await objectDetector.detect(this.id, frame, box);
             const now = Date.now();
             if (!dets) { c.nextAt = now + 500; return; }
             const better = c.judge.add(dets, box, this.stationary, now);
-            c.nextAt = now + (c.judge.confirmed ? 3000 : 1000);
+            c.nextAt = now + analysisDelay(c.judge);
             if (better) {
                 LogSystem.debug(261219090104, `identificado: ${better.label} (${(better.score * 100).toFixed(0)}%)`, { cameraId: this.id });
                 if (c.eventId === null) await this.ensureEvent(c, better, frame, 0);
@@ -651,6 +663,12 @@ export class CameraWorker {
         const wantsMot = !!this.detector;
         const motOk = !!this.mot?.running && now - this.lastFrameAt < 15_000;
         const watchOnBackup = this.watchQuality !== watchPreferred(this.cfg);
+        const ign = !!this.detector?.ignoringGlitches;
+        if (ign !== this.ignoringGlitches) {
+            this.ignoringGlitches = ign;
+            if (ign) LogSystem.warn(261220100101, 'a imagem da detecção chega com erro de decodificação quase sempre (perda de pacotes?): os quadros estragados deixam de ser descartados e podem gerar alarme falso', { cameraId: this.id });
+            else LogSystem.info(261220100102, 'imagem da detecção voltou ao normal: quadros estragados voltam a ser descartados', { cameraId: this.id });
+        }
 
         let state: CamStatus['state'] = 'online';
         let error: string | null = null;

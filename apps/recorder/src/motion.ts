@@ -20,6 +20,17 @@
  *     passando rápido); `postSeconds` sem objeto fecha.
  * O fundo acompanha devagar o que não mexeu e muito devagar o que mexeu (um carro que estacionou vira fundo em ~1 min).
  * Cada abertura traz a caixa da área que mexeu, que a IA usa para olhar mais de perto.
+ * 2026.12.20 - Imagem travando não é movimento:
+ *  - quadro repetido (o filtro fps=N do ffmpeg completa com cópias do último quadro quando a câmera manda menos quadros
+ *    ou trava) não é informação nova: não conta como "2 quadros seguidos", não mexe no fundo nem no ruído aprendido
+ *    (antes, uma travada de alguns segundos ensinava "tudo parado", o ruído das folhas caía e elas disparavam quando a
+ *    imagem voltava);
+ *  - quadro estragado (perda de pacote: manchas cinzas/borradas até o próximo quadro-chave), avisado de fora por
+ *    `glitch()` quando o ffmpeg reclama da decodificação: os quadros dos próximos GLITCH_MS não são analisados;
+ *  - depois de travada, buraco ou quadro estragado, o objeto precisa aparecer em SETTLE quadros seguidos (sem o atalho
+ *    do objeto grande no primeiro quadro);
+ *  - câmera que reclama quase sempre (mais da metade dos quadros num minuto) não fica sem detecção: os avisos passam a
+ *    ser ignorados até ela melhorar.
  */
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_W, type Box } from './ai';
 
@@ -92,6 +103,18 @@ export class MotionDetector {
     private lastMotionAt = 0;
     private peak = 0;
     private th: ReturnType<typeof thresholds>;
+    /** último quadro (cinza) que chegou, para reconhecer o repetido */
+    private prev = new Float32Array(MOTION_W * MOTION_H);
+    private hasPrev = false;
+    /** hora do último quadro novo (não repetido) */
+    private lastFreshAt = 0;
+    /** quadros novos que ainda precisam passar sem atalho depois de uma travada / quadro estragado */
+    private settle = 0;
+    private glitchUntil = 0;
+    /** janela de 1 min para saber se a câmera reclama quase sempre */
+    private win = { start: 0, frames: 0, glitched: 0 };
+    /** a câmera reclama quase sempre: os avisos de quadro estragado são ignorados */
+    ignoringGlitches = false;
     /** caixa da área que mexeu no último quadro com objeto */
     box: Box | null = null;
 
@@ -102,6 +125,14 @@ export class MotionDetector {
     static ALPHA_ACTIVE = 0.004;
     /** acima disso (fração dos blocos) é troca de imagem, não objeto */
     static GLOBAL_CHANGE = 0.75;
+    /** diferença média (0..255) abaixo da qual o quadro é cópia do anterior */
+    static DUP_EPS = 0.05;
+    /** sem quadro novo por mais que isso: houve travada/buraco */
+    static GAP_MS = 2500;
+    /** quanto tempo depois do último aviso de decodificação os quadros ficam sob suspeita */
+    static GLITCH_MS = 4000;
+    /** quadros seguidos com objeto exigidos depois de travada / quadro estragado */
+    static SETTLE = 3;
 
     constructor(sensitivity: number, private postMs: number) {
         this.th = thresholds(sensitivity);
@@ -109,12 +140,46 @@ export class MotionDetector {
 
     get isActive() { return this.on; }
 
+    /** o ffmpeg reclamou da decodificação: os quadros dos próximos GLITCH_MS podem estar estragados */
+    glitch(now = Date.now()) {
+        if (!this.ignoringGlitches) this.glitchUntil = Math.max(this.glitchUntil, now + MotionDetector.GLITCH_MS);
+    }
+
+    /** conta os quadros da janela de 1 min; ao virar, decide se os avisos passam a ser ignorados */
+    private countWindow(now: number, glitched: boolean) {
+        if (now - this.win.start >= 60_000) {
+            if (this.win.frames >= 20) this.ignoringGlitches = this.win.glitched > this.win.frames * 0.5;
+            this.win = { start: now, frames: 0, glitched: 0 };
+            if (this.ignoringGlitches) this.glitchUntil = 0;
+        }
+        this.win.frames++;
+        if (glitched) this.win.glitched++;
+    }
+
     /** Processa um quadro de análise (ANALYSIS_FRAME_BYTES). Retorna a mudança de estado, se houver. */
     push(frame: Uint8Array, now = Date.now()): MotionChange | null {
         if (frame.length !== ANALYSIS_FRAME_BYTES) return null;
-        this.frames++;
         const g = this.gray;
         toGray(frame, g);
+        // cópia do quadro anterior: nada de novo (só o relógio do fim do movimento anda)
+        if (this.hasPrev) {
+            let d = 0;
+            for (let i = 0; i < g.length; i++) d += Math.abs(g[i] - this.prev[i]);
+            if (d / g.length < MotionDetector.DUP_EPS) return this.checkEnd(now);
+        }
+        this.prev.set(g);
+        this.hasPrev = true;
+        if (this.lastFreshAt && now - this.lastFreshAt > MotionDetector.GAP_MS) this.settle = MotionDetector.SETTLE;
+        this.lastFreshAt = now;
+        // quadro possivelmente estragado: não compara nem ensina o fundo
+        const glitched = now < this.glitchUntil;
+        this.countWindow(now, glitched);
+        if (glitched) {
+            this.streak = 0;
+            this.settle = MotionDetector.SETTLE;
+            return this.checkEnd(now);
+        }
+        this.frames++;
         if (!this.bg) {
             this.bg = Float32Array.from(g);
             return null;
@@ -222,13 +287,18 @@ export class MotionDetector {
             this.lastMotionAt = now;
             this.peak = Math.max(this.peak, score);
             const largest = Math.max(...big.map(b => b.cells));
-            if (!this.on && (this.streak >= 2 || largest >= Math.max(6, this.th.minCells * 3))) {
+            const confirmed = this.settle > 0
+                ? this.streak >= MotionDetector.SETTLE
+                : this.streak >= 2 || largest >= Math.max(6, this.th.minCells * 3);
+            if (this.settle > 0) this.settle--;
+            if (!this.on && confirmed) {
                 this.on = true;
                 return { type: 'start', at: now, score, box: this.box };
             }
             return null;
         }
         this.streak = 0;
+        if (this.settle > 0) this.settle--;
         return this.checkEnd(now);
     }
 
@@ -277,6 +347,10 @@ export class MotionDetector {
         this.frames = 0;
         this.streak = 0;
         this.box = null;
+        this.hasPrev = false;
+        this.lastFreshAt = 0;
+        this.settle = 0;
+        this.glitchUntil = 0;
         if (!this.on) return null;
         this.on = false;
         const score = this.peak;

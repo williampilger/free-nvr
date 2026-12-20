@@ -59,6 +59,8 @@ type SupervisedOpts = {
     args: () => Promise<string[]>;
     env?: NodeJS.ProcessEnv;
     onStdout?: (chunk: Buffer) => void;
+    /** cada linha que o ffmpeg escreve no stderr */
+    onStderrLine?: (line: string) => void;
     onStart?: () => void;
     onExit?: (code: number | null, stderrTail: string) => void;
     onError?: (msg: string) => void;
@@ -103,7 +105,11 @@ export class Supervised {
         this.o.onStart?.();
         if (this.o.onStdout) p.stdout?.on('data', this.o.onStdout);
         p.stderr?.on('data', (d: Buffer) => {
-            for (const l of d.toString().split('\n')) if (l.trim()) this.tail.push(redactUrl(l.trim()));
+            for (const l of d.toString().split('\n')) {
+                if (!l.trim()) continue;
+                this.tail.push(redactUrl(l.trim()));
+                this.o.onStderrLine?.(l);
+            }
             if (this.tail.length > 8) this.tail.splice(0, this.tail.length - 8);
         });
         p.on('error', e => this.o.onError?.(`não foi possível rodar o ffmpeg: ${e.message}`));
