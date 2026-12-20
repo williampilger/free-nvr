@@ -71,6 +71,8 @@ export async function getCameraDetail(id: number): Promise<CameraDetail> {
         retentionDays: c.retentionDays,
         motionSensitivity: c.motionSensitivity,
         detectLabels: parseDetectLabels(c.detectLabels),
+        detectMode: c.detectMode,
+        motionDebug: c.motionDebug,
         preSeconds: c.preSeconds,
         postSeconds: c.postSeconds,
     };
@@ -91,6 +93,8 @@ const toData = (d: CameraSaveData) => ({
     motionEnabled: d.motionEnabled || d.recordMode === 'events',
     motionSensitivity: d.motionSensitivity,
     detectLabels: parseDetectLabels(d.detectLabels.join(',')).join(','),
+    detectMode: d.detectMode,
+    motionDebug: d.motionDebug,
     preSeconds: d.preSeconds,
     postSeconds: d.postSeconds,
 });

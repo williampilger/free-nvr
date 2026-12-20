@@ -18,7 +18,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdSave } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import {
-    OBJECT_LABEL_NAME, OBJECT_LABELS,
+    DETECT_MODE_HINT, DETECT_MODE_LABEL, DETECT_MODES, OBJECT_LABEL_NAME, OBJECT_LABELS,
     CAMERA_PRESETS, STREAM_MODE_HINT, STREAM_MODE_LABEL, STREAM_MODES, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, RTSP_TRANSPORT_LABEL, RTSP_TRANSPORTS, TRANSCODE_LABEL, TRANSCODES,
     TRANSPORT_FIELD_LABEL, buildSources, presetByKey, presetUsesRtsp, redactUrl, transportOf, withRtspTransport,
     type CameraSaveData, type RtspTransport, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
@@ -29,7 +29,7 @@ import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, S
 
 const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connection'> = {
     name: '', enabled: true, recordMode: 'continuous', recordAudio: true, transcode: 'copy', streamMode: 'standard', retentionDays: null,
-    motionEnabled: true, motionSensitivity: 50, detectLabels: [...OBJECT_LABELS], preSeconds: 5, postSeconds: 10,
+    motionEnabled: true, motionSensitivity: 50, detectLabels: [...OBJECT_LABELS], detectMode: 'ai', motionDebug: false, preSeconds: 5, postSeconds: 10,
 };
 
 const withDefaults = (key: string, base: Partial<ConnectionValues> = {}): ConnectionValues => {
@@ -60,7 +60,7 @@ export default function CameraEditView({ id }: { id: number | null }) {
         void API.cameras.get(id).then(r => {
             if (!r.success) { router.replace('/config/cameras'); return; }
             const c = r.data.camera;
-            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
+            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, detectMode: c.detectMode, motionDebug: c.motionDebug, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
             const cv = c.connection ? withDefaults(c.connection.preset, c.connection) : withDefaults('custom', { url: c.sourceMain, subUrl: c.sourceSub ?? '' });
             setConn(cv);
             const built = buildSources(cv);
@@ -274,7 +274,10 @@ export default function CameraEditView({ id }: { id: number | null }) {
                         label="Detectar movimento" hint={events ? 'Obrigatório no modo "gravar só quando houver movimento"' : 'Marca os movimentos na linha do tempo e na tela Eventos'} />
                     {(form.motionEnabled || events) && (
                         <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                            <Field label="Registrar movimento de" className="sm:col-span-3"
+                            <Field label="Como decidir o que grava" className="sm:col-span-3" hint={DETECT_MODE_HINT[form.detectMode]}>
+                                <Select value={form.detectMode} onChange={v => setF({ detectMode: v })} options={DETECT_MODES.map(m => ({ value: m, label: DETECT_MODE_LABEL[m] }))} />
+                            </Field>
+                            {form.detectMode === 'ai' && <Field label="Registrar movimento de" className="sm:col-span-3"
                                 hint={form.detectLabels.includes('other')
                                     ? 'A IA identifica o que se moveu e marca cada evento. “Outro” = movimento sem pessoa, veículo nem animal (luz, sombra, folhas, chuva): desmarque para descartar esses alarmes.'
                                     : 'Movimento em que a IA não achar um destes é descartado: não vira evento' + (events ? ' nem fica gravado.' : '.')}>
@@ -291,13 +294,19 @@ export default function CameraEditView({ id }: { id: number | null }) {
                                         );
                                     })}
                                 </div>
-                            </Field>
+                            </Field>}
                             <Field label={`Sensibilidade: ${form.motionSensitivity}`} className="sm:col-span-3"
-                                hint="Tamanho mínimo do que se move. Mudança de luz já é descontada; para alarme de luz, sombra ou folhas, desmarque “Outro” acima em vez de baixar a sensibilidade.">
+                                hint={form.detectMode === 'ai'
+                                    ? 'Tamanho mínimo do que se move. Mudança de luz já é descontada; para alarme de luz, sombra ou folhas, desmarque “Outro” acima em vez de baixar a sensibilidade.'
+                                    : 'Tamanho mínimo do que se move. Mudança de luz já é descontada; com alarme demais, baixe a sensibilidade (ligue o registro abaixo para ver o que está disparando).'}>
                                 <input type="range" min={1} max={100} value={form.motionSensitivity} onChange={e => setF({ motionSensitivity: Number(e.target.value) })} className="w-full accent-accent" />
                             </Field>
                             {events && <Field label="Segundos antes" hint="Gravados antes do movimento"><NumberInput value={form.preSeconds} onChange={v => setF({ preSeconds: v ?? 5 })} min={0} max={60} /></Field>}
                             <Field label="Segundos depois" hint="Sem movimento por este tempo = fim do evento"><NumberInput value={form.postSeconds} onChange={v => setF({ postSeconds: v ?? 10 })} min={2} max={300} /></Field>
+                            <div className="sm:col-span-3">
+                                <Checkbox checked={form.motionDebug} onChange={v => setF({ motionDebug: v })} label="Registrar onde foi o movimento (diagnóstico)"
+                                    hint="Guarda, junto da gravação, onde o detector viu movimento, o que disparou e o que a IA viu. Ao assistir, aparece por cima do vídeo (botão de grade para esconder); o vídeo não é alterado. Ocupa pouco disco e some com a gravação." />
+                            </div>
                         </div>
                     )}
                 </Card>

@@ -73,6 +73,21 @@ export type EventType = typeof EVENT_TYPES[number];
 export const OBJECT_LABELS = ['person', 'vehicle', 'animal', 'other'] as const;
 export type ObjectLabel = typeof OBJECT_LABELS[number];
 export const OBJECT_LABEL_NAME: Record<ObjectLabel, string> = { person: 'Pessoa', vehicle: 'Veículo', animal: 'Animal', other: 'Outro' };
+/**
+ * 2026.12.20 - Como o movimento vira gravação/evento, por câmera:
+ *  - ai: a IA olha o que se moveu e só fica o que a câmera aceita (pessoa, veículo, animal, outro);
+ *  - simple: sem IA, todo movimento que o detector vê vira evento (o gatilho clássico de NVR).
+ */
+export const DETECT_MODES = ['ai', 'simple'] as const;
+export type DetectMode = typeof DETECT_MODES[number];
+export const DETECT_MODE_LABEL: Record<DetectMode, string> = {
+    ai: 'Inteligente: a IA identifica o que se moveu',
+    simple: 'Simples: todo movimento grava (sem IA)',
+};
+export const DETECT_MODE_HINT: Record<DetectMode, string> = {
+    ai: 'Cada evento ganha o rótulo (pessoa, veículo, animal, outro) e o que a câmera não aceita é descartado. Usa CPU do servidor durante o movimento.',
+    simple: 'Qualquer movimento do tamanho mínimo vira evento, sem rótulo. Sem custo de IA; ajuste pela sensibilidade.',
+};
 /** texto do banco ("person,other") -> lista válida, na ordem padrão; vazia/inválida = todos */
 export function parseDetectLabels(v: string | null | undefined): ObjectLabel[] {
     const set = new Set((v ?? '').split(',').map(x => x.trim()));

@@ -16,13 +16,17 @@
  *  - gravação: horário sem gravação mostra "Sem gravação neste horário" (e a próxima), o arquivo carregando ou
  *    esperando quadros mostra "Aguardando imagem", e arquivo que não toca diz o motivo (apagado, corrompido, formato
  *    que o navegador não decodifica, só áudio). Os arquivos são cópia da câmera (sem recodificar): o aviso é na tela.
+ *
+ * 2026.12.20 - Registro do movimento (quando a câmera tem): desenhado por cima da gravação (MotionOverlay), com botão
+ *   para mostrar/esconder (lembrado no aparelho).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
+import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
+import MotionOverlay, { useMotionOverlayPref } from '@/components/MotionOverlay';
 import { LabelChip } from '@/components/ObjectLabel';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
@@ -79,7 +83,8 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     const [dayKey, setDayKey] = useState(() => toDateKey(initialTime ?? Date.now()));
     const day = useMemo(() => dayOf(dayKey), [dayKey]);
     const isToday = dayKey === toDateKey(Date.now());
-    const [data, setData] = useState<{ segments: SegmentInfo[], events: EventInfo[] }>({ segments: [], events: [] });
+    const [data, setData] = useState<{ segments: SegmentInfo[], events: EventInfo[], motionLog?: boolean }>({ segments: [], events: [] });
+    const [showMotion, setShowMotion] = useMotionOverlayPref();
     const [loading, setLoading] = useState(true);
     const [live, setLive] = useState(allowLive && !initialTime);
     const [cur, setCur] = useState<{ id: number, offset: number, n: number } | null>(null);
@@ -282,6 +287,11 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                             onPlaying={() => setPlay(p => (p === 'novideo' ? p : 'playing'))}
                             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onClick={togglePlay} />
                         : !gap && <div className="flex h-full items-center justify-center text-ink-muted">{loading ? 'Carregando...' : segs.length ? 'Toque na linha do tempo para assistir' : 'Nada gravado neste dia'}</div>}
+                {!live && seg && data.motionLog && showMotion && (
+                    <MotionOverlay cameraId={cameraId} range={{ from: new Date(seg.startAt).getTime(), to: new Date(seg.endAt).getTime() }}
+                        getTime={() => { const v = video.current; return v && v.readyState >= 1 ? new Date(seg.startAt).getTime() + v.currentTime * 1000 : null; }}
+                        getVideoSize={() => { const v = video.current; return v && v.videoWidth ? [v.videoWidth, v.videoHeight] : null; }} />
+                )}
                 {!live && gap && (
                     <Overlay title="Sem gravação neste horário" icon
                         detail={gap.next
@@ -331,6 +341,10 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                 <button className={`ctl ${muted ? '' : 'ctl-on'}`} onClick={() => setMuted(m => !m)} title={muted ? 'Ligar o som' : 'Tirar o som'}>{muted ? <MdVolumeOff /> : <MdVolumeUp />}</button>
                 <button className="ctl" onClick={() => toggleFullscreen(box.current, live ? liveVideo.current : video.current instanceof HTMLVideoElement ? video.current : null)} title="Tela cheia"><MdFullscreen /></button>
                 {!live && seg && <a className="ctl" href={urls.segmentDownload(seg.id)} title="Baixar este trecho" download><MdDownload /></a>}
+                {!live && data.motionLog && (
+                    <button className={`ctl ${showMotion ? 'ctl-on' : ''}`} onClick={() => setShowMotion(!showMotion)} aria-pressed={showMotion}
+                        title={showMotion ? 'Esconder onde o detector viu movimento' : 'Mostrar onde o detector viu movimento (registro do movimento)'}><MdGridOn /></button>
+                )}
                 {!live && <Segmented value={rate} onChange={setRate} options={RATES.map(r => ({ value: r, label: `${r}x` }))} />}
                 {allowLive && (
                     <button className={`btn ${manualSince ? 'btn-live' : ''}`} onClick={() => void toggleManual()} disabled={manualBusy}

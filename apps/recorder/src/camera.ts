@@ -39,6 +39,9 @@
  *   pacote: ver motion.ts). A IA não tem mais teto de análises enquanto nada foi identificado (só fica mais espaçada):
  *   um movimento falso longo (travada, folhas) gastava as 24 análises e a pessoa que aparecia depois, no mesmo
  *   movimento, nunca era vista: o movimento era descartado e, no modo "events", os trechos apagados.
+ * MODO DA DETECÇÃO (2026.12.20): "ai" = a IA decide o que fica (Judge); "simple" = sem IA, todo movimento vira evento.
+ * REGISTRO DO MOVIMENTO (2026.12.20, diagnóstico por câmera): o que o detector e a IA viram em cada quadro vai para
+ *   <gravações>/<id>/motionlog (motionlog.ts); a web desenha por cima da gravação.
  * MANUAL (2026.12.16): o botão Gravar do ao vivo abre um evento "manual". Enquanto ele está aberto a gravação roda
  *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
  */
@@ -46,13 +49,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, recordingsDir } from '@nvr/db';
-import { liveSnapshotRel, streamName, type ObjectLabel, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
+import { liveSnapshotRel, streamName, type DetectMode, type ObjectLabel, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W, objectDetector, type Box } from './ai';
 import ENV, { go2rtcRtsp } from './env';
 import { fileDuration, lastLine, Supervised } from './ffmpeg';
 import LogSystem from './log';
 import { Judge, Stationary } from './judge';
 import { MotionDetector, type MotionChange } from './motion';
+import { MotionLogWriter, traceEntry } from './motionlog';
 import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
 import { coveredBy } from './timeline';
 
@@ -69,6 +73,9 @@ export type CamConfig = {
     motionSensitivity: number;
     /** o que vira evento (o resto do movimento é descartado) */
     detectLabels: ObjectLabel[];
+    detectMode: DetectMode;
+    /** registro do movimento (diagnóstico) */
+    motionDebug: boolean;
     preSeconds: number;
     postSeconds: number;
     /** gravação manual em andamento */
@@ -193,6 +200,8 @@ export class CameraWorker {
     private keys = { rec: '', watch: '', mot: '' };
     /** a detecção está ignorando os avisos de quadro estragado (a câmera reclama quase sempre) */
     private ignoringGlitches = false;
+    /** registro do movimento (só com cfg.motionDebug) */
+    private motionLog: MotionLogWriter | null = null;
     private timer: ReturnType<typeof setInterval> | undefined;
     /** desde quando a principal deveria estar gravando e não está (para a mensagem) */
     private mainDownSince = 0;
@@ -244,6 +253,8 @@ export class CameraWorker {
             this.keys.watch = wk;
             this.startWatcher(watchPreferred(cfg));
         }
+        if (cfg.motionDebug) this.motionLog ??= new MotionLogWriter(this.id);
+        else if (this.motionLog) { void this.motionLog.close(); this.motionLog = null; }
         void this.control();
     }
 
@@ -254,6 +265,7 @@ export class CameraWorker {
         this.recSub = null;
         this.mot = null;
         await this.endMotion(this.detector?.flush() ?? null);
+        await this.motionLog?.close();
         await this.indexSegments(true);
     }
 
@@ -520,7 +532,8 @@ export class CameraWorker {
             this.frameBuf = this.frameBuf.subarray(ANALYSIS_FRAME_BYTES);
             this.lastFrameAt = Date.now();
             this.lastFrame = frame;
-            const ch = this.detector?.push(frame);
+            const ch = this.detector?.push(frame, this.lastFrameAt);
+            if (this.motionLog && this.detector?.trace) this.motionLog.add(traceEntry(this.detector.trace));
             if (ch?.type === 'start') void this.startMotion(ch);
             else if (ch?.type === 'end') void this.endMotion(ch);
         }
@@ -529,7 +542,7 @@ export class CameraWorker {
 
     private async startMotion(ch: Extract<MotionChange, { type: 'start' }>) {
         const startAt = new Date(ch.at - 2000 / ENV.MOTION_FPS);
-        const judge = new Judge(this.cfg.detectLabels, ENV.AI && objectDetector.available);
+        const judge = new Judge(this.cfg.detectLabels, this.aiOn());
         const c: Candidate = { judge, startAt, eventId: null, creating: null, inflight: null, nextAt: 0 };
         this.cand = c;
         // grava JÁ (a IA decide depois se fica): no modo standard a principal é chamada agora
@@ -544,12 +557,14 @@ export class CameraWorker {
     private analyze() {
         const c = this.cand;
         const frame = this.lastFrame;
+        const frameAt = this.lastFrameAt;
         if (!c || !c.judge.aiOn || c.inflight || !frame || Date.now() < c.nextAt || (c.judge.confirmed && c.judge.analyses >= MAX_ANALYSES)) return;
         const box = this.detector?.box ?? null;
         c.inflight = (async () => {
             const dets = await objectDetector.detect(this.id, frame, box);
             const now = Date.now();
             if (!dets) { c.nextAt = now + 500; return; }
+            this.motionLog?.addAi(frameAt, dets);
             const better = c.judge.add(dets, box, this.stationary, now);
             c.nextAt = now + analysisDelay(c.judge);
             if (better) {
@@ -613,7 +628,7 @@ export class CameraWorker {
         // a análise que estava rodando ainda conta (movimento curto: às vezes é a única)
         await c.inflight;
         if (c.creating) await c.creating;
-        const v = c.judge.verdict();
+        const v = c.judge.verdict(ch.type === 'end' ? ch : undefined);
         try {
             if (!v.keep) {
                 if (c.eventId !== null) {
@@ -621,7 +636,8 @@ export class CameraWorker {
                     fs.rmSync(path.join(this.dir, 'events', `${c.eventId}.jpg`), { force: true });
                 }
                 const seen = Object.keys(v.labels).join(', ') || 'nada';
-                LogSystem.debug(261219090107, `movimento descartado (a IA viu: ${seen})`, { cameraId: this.id });
+                this.motionLog?.mark(ch.at, 'd');
+                LogSystem.debug(261219090107, v.short ? 'movimento descartado (curto demais e a IA não identificou nada)' : `movimento descartado (a IA viu: ${seen})`, { cameraId: this.id });
                 return;
             }
             // só chega aqui sem evento quando ele não foi criado antes (sem IA): foto do último quadro, sem caixa
@@ -641,6 +657,11 @@ export class CameraWorker {
         } catch (e) {
             LogSystem.error(261214120109, `fim do movimento: ${(e as Error).message}`, { cameraId: this.id });
         }
+    }
+
+    /** a IA decide o movimento desta câmera (modo inteligente, com a IA carregada) */
+    private aiOn() {
+        return this.cfg.detectMode === 'ai' && ENV.AI && objectDetector.available;
     }
 
     // ─── Situação (a cada ~5 s) ─────────────────────────────────────────────
@@ -690,7 +711,7 @@ export class CameraWorker {
         } else if (wantsMot && watchOnBackup) {
             state = 'degraded';
             error = `Detecção pela imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'}: a ${this.watchQuality === 'main' ? 'secundária' : 'principal'} parou de mandar imagem`;
-        } else if (wantsMot && ENV.AI && !objectDetector.available && objectDetector.error !== 'carregando') {
+        } else if (wantsMot && ENV.AI && this.cfg.detectMode === 'ai' && !objectDetector.available && objectDetector.error !== 'carregando') {
             // sem IA não se descarta nada: grava todo movimento, sem rótulo
             state = 'degraded';
             error = `Identificação por IA indisponível (${objectDetector.error}): gravando todo movimento, sem dizer o que foi`;

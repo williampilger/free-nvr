@@ -31,6 +31,8 @@
  *    do objeto grande no primeiro quadro);
  *  - câmera que reclama quase sempre (mais da metade dos quadros num minuto) não fica sem detecção: os avisos passam a
  *    ser ignorados até ela melhorar.
+ * 2026.12.20 - `trace`: o que foi visto no último quadro (blocos, objetos, disparo), para o registro do movimento; e o
+ *   fim do movimento diz por quanto tempo houve objeto (`objectMs`, `objectFrames`): piscada curta não é "outro".
  */
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_W, type Box } from './ai';
 
@@ -54,7 +56,12 @@ export function thresholds(sensitivity: number) {
 
 export type MotionChange =
     | { type: 'start', at: number, score: number, box: Box }
-    | { type: 'end', at: number, score: number };
+    | { type: 'end', at: number, score: number, objectFrames: number, objectMs: number };
+
+/** o que o detector viu no último quadro (para o registro do movimento); kind: s disparou, e terminou, g estragado, r troca da imagem */
+export type MotionTrace = { at: number, active: Uint8Array | null, objects: Box[], on: boolean, kind?: 's' | 'e' | 'g' | 'r' };
+
+export const MOTION_GRID = { w: GW, h: GH };
 
 /** 640x360 BGR -> 160x90 cinza (média de blocos 4x4) */
 export function toGray(frame: Uint8Array, out: Float32Array) {
@@ -115,6 +122,11 @@ export class MotionDetector {
     private win = { start: 0, frames: 0, glitched: 0 };
     /** a câmera reclama quase sempre: os avisos de quadro estragado são ignorados */
     ignoringGlitches = false;
+    /** quadros com objeto no movimento aberto, e o primeiro deles */
+    private objectFrames = 0;
+    private firstObjectAt = 0;
+    /** o que foi visto no último quadro analisado (null = quadro repetido / nada analisado) */
+    trace: MotionTrace | null = null;
     /** caixa da área que mexeu no último quadro com objeto */
     box: Box | null = null;
 
@@ -159,6 +171,7 @@ export class MotionDetector {
     /** Processa um quadro de análise (ANALYSIS_FRAME_BYTES). Retorna a mudança de estado, se houver. */
     push(frame: Uint8Array, now = Date.now()): MotionChange | null {
         if (frame.length !== ANALYSIS_FRAME_BYTES) return null;
+        this.trace = null;
         const g = this.gray;
         toGray(frame, g);
         // cópia do quadro anterior: nada de novo (só o relógio do fim do movimento anda)
@@ -177,6 +190,7 @@ export class MotionDetector {
         if (glitched) {
             this.streak = 0;
             this.settle = MotionDetector.SETTLE;
+            this.trace = { at: now, active: null, objects: [], on: this.on, kind: 'g' };
             return this.checkEnd(now);
         }
         this.frames++;
@@ -252,6 +266,7 @@ export class MotionDetector {
         if (nActive > Math.max(1, nValid) * MotionDetector.GLOBAL_CHANGE) {
             bg.set(g);
             this.streak = 0;
+            this.trace = { at: now, active: null, objects: [], on: this.on, kind: 'r' };
             return this.checkEnd(now);
         }
 
@@ -278,12 +293,15 @@ export class MotionDetector {
         // 3. manchas
         const blobs = this.blobs();
         const big = blobs.filter(b => b.cells >= this.th.minCells);
+        this.trace = { at: now, active: nActive ? this.active : null, objects: big.map(b => [b.x0 / GW, b.y0 / GH, (b.x1 - b.x0 + 1) / GW, (b.y1 - b.y0 + 1) / GH]), on: this.on };
         if (big.length) {
             let x0 = GW, y0 = GH, x1 = 0, y1 = 0, cells = 0;
             for (const b of big) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); cells += b.cells; }
             this.box = [x0 / GW, y0 / GH, (x1 - x0 + 1) / GW, (y1 - y0 + 1) / GH];
             const score = cells / CELLS;
             this.streak++;
+            if (this.streak === 1 && !this.on) this.firstObjectAt = now;
+            if (this.on) this.objectFrames++;
             this.lastMotionAt = now;
             this.peak = Math.max(this.peak, score);
             const largest = Math.max(...big.map(b => b.cells));
@@ -293,6 +311,9 @@ export class MotionDetector {
             if (this.settle > 0) this.settle--;
             if (!this.on && confirmed) {
                 this.on = true;
+                this.objectFrames = this.streak;
+                this.trace.on = true;
+                this.trace.kind = 's';
                 return { type: 'start', at: now, score, box: this.box };
             }
             return null;
@@ -333,12 +354,17 @@ export class MotionDetector {
 
     private checkEnd(now: number): MotionChange | null {
         if (this.on && now - this.lastMotionAt >= this.postMs) {
-            this.on = false;
-            const score = this.peak;
-            this.peak = 0;
-            return { type: 'end', at: this.lastMotionAt, score };
+            if (this.trace) { this.trace.kind = 'e'; this.trace.on = false; } else this.trace = { at: now, active: null, objects: [], on: false, kind: 'e' };
+            return this.close(this.lastMotionAt);
         }
         return null;
+    }
+
+    private close(at: number): MotionChange {
+        this.on = false;
+        const score = this.peak;
+        this.peak = 0;
+        return { type: 'end', at, score, objectFrames: this.objectFrames, objectMs: Math.max(0, this.lastMotionAt - this.firstObjectAt) };
     }
 
     /** a câmera parou de mandar quadros: fecha o movimento aberto */
@@ -351,10 +377,8 @@ export class MotionDetector {
         this.lastFreshAt = 0;
         this.settle = 0;
         this.glitchUntil = 0;
+        this.trace = null;
         if (!this.on) return null;
-        this.on = false;
-        const score = this.peak;
-        this.peak = 0;
-        return { type: 'end', at: Math.min(now, this.lastMotionAt || now), score };
+        return this.close(Math.min(now, this.lastMotionAt || now));
     }
 }

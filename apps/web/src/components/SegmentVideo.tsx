@@ -25,6 +25,7 @@ export type PlayerHandle = {
     muted: boolean;
     readonly readyState: number;
     readonly videoWidth: number;
+    readonly videoHeight: number;
     readonly error: { code: number } | null;
     play(): Promise<void>;
     pause(): void;

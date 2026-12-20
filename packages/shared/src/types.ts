@@ -4,7 +4,7 @@
  *
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  */
-import type { ObjectLabel, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
+import type { DetectMode, ObjectLabel, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
 import type { Settings, SettingKey } from './settings';
 
@@ -58,6 +58,9 @@ export type CameraDetail = CameraInfo & {
     retentionDays: number | null;
     motionSensitivity: number;
     detectLabels: ObjectLabel[];
+    detectMode: DetectMode;
+    /** registro do movimento (diagnóstico) ligado */
+    motionDebug: boolean;
     preSeconds: number;
     postSeconds: number;
 };

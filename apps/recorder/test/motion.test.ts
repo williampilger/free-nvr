@@ -193,6 +193,23 @@ describe('MotionDetector', () => {
         expect(out[0]?.type).toBe('start');
     });
 
+    it('registro: disparo marcado no quadro, e o fim diz por quanto tempo houve objeto', () => {
+        const r = rng(14);
+        const det = new MotionDetector(50, 1000);
+        run(det, warm(r, 12));
+        const traces: string[] = [];
+        let end: MotionChange | null = null;
+        const frames = [...Array.from({ length: 6 }, (_, i) => frame(bg, r, { objs: [{ x: 300 + i * 8, y: 150, w: 40, h: 90, color: [40, 160, 40] }] })), ...warm(r, 8)];
+        frames.forEach((f, i) => {
+            const c = det.push(f, 10_000 + i * 250);
+            if (c?.type === 'end') end = c;
+            if (det.trace?.kind) traces.push(det.trace.kind);
+        });
+        expect(traces[0]).toBe('s');
+        expect(traces).toContain('e');
+        expect(end).toMatchObject({ type: 'end', objectFrames: 6, objectMs: 1250 });
+    });
+
     it('fecha depois de postSeconds sem objeto', () => {
         const r = rng(9);
         const frames = [...warm(r), ...Array.from({ length: 4 }, (_, i) => frame(bg, r, { objs: [{ x: 100 + i * 15, y: 100, w: 60, h: 120, color: [200, 50, 50] }] })), ...warm(r, 20)];

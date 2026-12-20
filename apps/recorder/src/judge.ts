@@ -11,6 +11,9 @@
  *  - a IA não chegou a analisar (indisponível, desligada): evento sem rótulo. Na dúvida, grava.
  * Só conta o que está NA área que mexeu (o carro estacionado ao lado da folha que balançou não é "veículo"), e não
  * conta objeto parado há muito tempo no mesmo lugar (Stationary).
+ * 2026.12.20 - "Outro" exige que o objeto tenha durado (OTHER_MIN_MS e OTHER_MIN_FRAMES): piscada de imagem, gota,
+ *   inseto passando na lente, quadro estragado — coisas de menos de 1 s que a IA não reconhece — não viram evento.
+ *   O que a IA identificou fica sempre, por mais curto que seja (carro rápido).
  */
 import { OBJECT_LABELS, type ObjectLabel } from '@nvr/shared';
 import { coverage, iou, type Box, type DetectLabel, type Detection } from './ai';
@@ -19,7 +22,12 @@ import { coverage, iou, type Box, type DetectLabel, type Detection } from './ai'
 const PRIORITY: DetectLabel[] = ['person', 'vehicle', 'animal'];
 
 /** box: a do melhor rótulo (maior confiança). O evento guarda a caixa da foto, não esta */
-export type Verdict = { keep: boolean, label: ObjectLabel | null, labels: Partial<Record<DetectLabel, number>>, box: Box | null };
+export type Verdict = { keep: boolean, label: ObjectLabel | null, labels: Partial<Record<DetectLabel, number>>, box: Box | null, short?: boolean };
+
+/** quanto o objeto precisa durar para um movimento sem nada identificado virar "outro" */
+export const OTHER_MIN_MS = 1000;
+export const OTHER_MIN_FRAMES = 3;
+export type Persistence = { objectFrames: number, objectMs: number };
 
 /** área que mexeu, com folga (a caixa do movimento é por blocos e pode cortar a ponta do objeto) */
 function grow(b: Box, m = 0.04): Box {
@@ -109,12 +117,16 @@ export class Judge {
         return null;
     }
 
-    verdict(): Verdict {
+    /** `p`: por quanto tempo houve objeto (sem ela, conta como durou) */
+    verdict(p?: Persistence): Verdict {
         const labels = Object.fromEntries([...this.found].map(([k, v]) => [k, Math.round(v.score * 100) / 100])) as Verdict['labels'];
         if (!this.aiOn || this.analyses === 0) return { keep: true, label: null, labels, box: null };
         const b = this.best();
         if (b) return { keep: true, label: b.label, labels, box: b.box };
-        if (this.found.size === 0 && this.allowed.includes('other')) return { keep: true, label: 'other', labels, box: null };
+        if (this.found.size === 0 && this.allowed.includes('other')) {
+            if (p && (p.objectMs < OTHER_MIN_MS || p.objectFrames < OTHER_MIN_FRAMES)) return { keep: false, label: null, labels, box: null, short: true };
+            return { keep: true, label: 'other', labels, box: null };
+        }
         return { keep: false, label: null, labels, box: null };
     }
 }

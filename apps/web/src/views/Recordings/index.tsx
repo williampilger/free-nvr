@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
-    MdCalendarMonth, MdChevronLeft, MdChevronRight, MdContentCut, MdForward30, MdFullscreen, MdPause, MdPlayArrow, MdReplay30,
+    MdCalendarMonth, MdChevronLeft, MdChevronRight, MdContentCut, MdForward30, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay30,
     MdShield, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp,
 } from 'react-icons/md';
 import { toast } from 'react-toastify';
@@ -26,6 +26,7 @@ import { EXPORT_MAX_HOURS, formatDate, formatTime, toDateKey, type CameraInfo, t
 import API, { notifyExports } from '@/api';
 import { useIsAdmin } from '@/components/Account';
 import Calendar from '@/components/Calendar';
+import { useMotionOverlayPref } from '@/components/MotionOverlay';
 import { toggleFullscreen } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
 import { Checkbox, Empty, Modal, Segmented, Spinner, useConfirm } from '@/components/ui';
@@ -38,7 +39,7 @@ const RATES = [1, 2, 4, 8] as const;
 /** trechos com folga menor que isso tocam em sequência, sem aviso */
 const GAP_MS = 3000;
 
-type DayData = { segments: SegmentInfo[], events: EventInfo[] };
+type DayData = { segments: SegmentInfo[], events: EventInfo[], motionLog?: boolean };
 type Gap = { at: number, next: number | null, auto: boolean };
 type Cut = { on: boolean, s: number | null, e: number | null, ids: number[] };
 
@@ -60,6 +61,7 @@ export default function RecordingsView() {
     const day = useMemo(() => dayOf(dayKey), [dayKey]);
     const isToday = dayKey === toDateKey(Date.now());
     const [data, setData] = useState<Record<number, DayData>>({});
+    const [showMotion, setShowMotion] = useMotionOverlayPref();
     const [loading, setLoading] = useState(true);
 
     // relógio da reprodução
@@ -256,7 +258,8 @@ export default function RecordingsView() {
                     <PlaybackTile key={id} camera={{ id, name: camName(id) }} segments={segsOf(id)} pos={pos} seekN={seekN} playing={playing} rate={rate}
                         master={id === masterId} audio={audio && id === (masterId ?? selected[0])} hold={buffering}
                         onTime={t => setPos(t)} onEnded={onMasterEnded} onBuffering={setBuffering}
-                        maximized={maxId === id} onToggleMax={selected.length > 1 ? () => setMaxId(m => (m === id ? null : id)) : undefined} />
+                        maximized={maxId === id} onToggleMax={selected.length > 1 ? () => setMaxId(m => (m === id ? null : id)) : undefined}
+                        motionLog={!!data[id]?.motionLog && showMotion} />
                 ))}
             </div>
         </div>
@@ -272,6 +275,10 @@ export default function RecordingsView() {
             <button className={`ctl ${audio ? 'ctl-on' : ''}`} onClick={() => setAudio(a => !a)} title={audio ? 'Tirar o som' : 'Ligar o som'}>{audio ? <MdVolumeUp /> : <MdVolumeOff />}</button>
             <button className="ctl" onClick={() => toggleFullscreen(grid.current)} title="Tela cheia"><MdFullscreen /></button>
             <button className={`ctl ${cut.on ? 'ctl-on' : ''}`} onClick={() => (cut.on ? setCut({ on: false, s: null, e: null, ids: [] }) : startCut())} title="Recortar para exportar"><MdContentCut /></button>
+            {selected.some(id => data[id]?.motionLog) && (
+                <button className={`ctl ${showMotion ? 'ctl-on' : ''}`} onClick={() => setShowMotion(!showMotion)} aria-pressed={showMotion}
+                    title={showMotion ? 'Esconder onde o detector viu movimento' : 'Mostrar onde o detector viu movimento (registro do movimento)'}><MdGridOn /></button>
+            )}
             <Segmented value={rate} onChange={setRate} options={RATES.map(r => ({ value: r, label: `${r}x` }))} />
             {desktop && pos !== null && <span className="chip ml-auto bg-surface-alt tabular-nums text-ink">{formatDate(pos)} {formatTime(pos)}</span>}
         </div>

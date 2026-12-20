@@ -3,10 +3,11 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.19 - Decisão de cada movimento (rótulo, descarte, objetos parados)
+ * 2026.12.20 - "Outro" só se o objeto durou
  */
 import { describe, expect, it } from 'vitest';
 import type { Box, Detection } from '../src/ai';
-import { inMotion, Judge, Stationary } from '../src/judge';
+import { inMotion, Judge, OTHER_MIN_MS, Stationary } from '../src/judge';
 
 const det = (label: Detection['label'], box: Box, score = 0.8): Detection => ({ label, cls: 0, score, box });
 const ALL = ['person', 'vehicle', 'animal', 'other'] as const;
@@ -76,5 +77,18 @@ describe('Stationary', () => {
         expect(s.check(det('vehicle', [0.1, 0.4, 0.2, 0.2]), 6 * 60_000)).toBe(false);
         // muito tempo sem ver: esquece
         expect(s.check(det('vehicle', car), 6 * 60_000 + 7 * 3_600_000)).toBe(false);
+    });
+
+    it('"outro" curto demais (piscada): descartado; durou 1 s: fica; o que a IA identificou fica mesmo curto', () => {
+        const s = new Stationary();
+        const nothing = new Judge([...ALL], true);
+        nothing.add([], motion, s, 0);
+        expect(nothing.verdict({ objectFrames: 2, objectMs: 250 })).toMatchObject({ keep: false, short: true });
+        expect(nothing.verdict({ objectFrames: 5, objectMs: OTHER_MIN_MS })).toMatchObject({ keep: true, label: 'other' });
+        const car = new Judge([...ALL], true);
+        car.add([det('vehicle', [0.45, 0.45, 0.1, 0.2])], motion, s, 0);
+        expect(car.verdict({ objectFrames: 1, objectMs: 0 })).toMatchObject({ keep: true, label: 'vehicle' });
+        // sem IA (modo simples): todo movimento fica
+        expect(new Judge([...ALL], false).verdict({ objectFrames: 1, objectMs: 0 })).toMatchObject({ keep: true, label: null });
     });
 });

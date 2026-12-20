@@ -12,12 +12,14 @@
  *  - param enquanto o mestre está carregando (senão disparam na frente e voltam aos trancos).
  * `seekN` muda a cada pulo pedido pela pessoa: aí TODOS vão para o ponto exato.
  * Sem gravação no horário: o quadro diz isso (nunca uma tela preta muda); arquivo com problema diz o motivo.
+ * 2026.12.20 - `motionLog`: desenha o registro do movimento por cima (MotionOverlay).
  */
 import { useEffect, useRef, useState } from 'react';
 import { MdFullscreen, MdFullscreenExit, MdVideocamOff } from 'react-icons/md';
 import type { CameraInfo, SegmentInfo } from '@nvr/shared';
 import { urls } from '@/api';
 import { segmentAt } from '@/lib/segments';
+import MotionOverlay from '@/components/MotionOverlay';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 
 type PlayState = 'loading' | 'waiting' | 'playing' | 'novideo' | 'error';
@@ -48,12 +50,14 @@ type Props = {
     onBuffering?: (b: boolean) => void;
     maximized?: boolean;
     onToggleMax?: () => void;
+    /** desenhar o registro do movimento (a câmera tem e a pessoa quer ver) */
+    motionLog?: boolean;
 };
 
 const startOf = (s: SegmentInfo) => new Date(s.startAt).getTime();
 const endOf = (s: SegmentInfo) => new Date(s.endAt).getTime();
 
-export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax }: Props) {
+export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax, motionLog }: Props) {
     const video = useRef<PlayerHandle | null>(null);
     /** tocando pelo decodificador do app (H.265 que o navegador não mostra) */
     const [soft, setSoft] = useState(false);
@@ -130,6 +134,11 @@ export default function PlaybackTile({ camera, segments, pos, seekN, playing, ra
                     onPlaying={() => { setState(s => (s === 'novideo' ? s : 'playing')); if (master) onBuffering?.(false); }}
                     onEnded={() => { if (master && seg) onEnded?.(endOf(seg)); }}
                     onError={() => void onError()} />
+            )}
+            {seg && motionLog && (
+                <MotionOverlay cameraId={camera.id} range={{ from: startOf(seg), to: endOf(seg) }}
+                    getTime={() => { const v = video.current; return v && v.readyState >= 1 ? startOf(seg) + v.currentTime * 1000 : null; }}
+                    getVideoSize={() => { const v = video.current; return v && v.videoWidth ? [v.videoWidth, v.videoHeight] : null; }} />
             )}
             {/* avisos: nunca uma tela preta muda */}
             {pos !== null && !seg && <Notice title="Sem gravação neste horário" icon />}

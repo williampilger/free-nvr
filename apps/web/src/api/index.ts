@@ -12,7 +12,7 @@ import { toast } from 'react-toastify';
 import { withBase } from '@/lib/basePath';
 import {
     cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
-    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
+    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
     type SystemInfo, type UserInfo, type UserSaveData,
 } from '@nvr/shared';
 
@@ -115,7 +115,9 @@ const API = {
         remove: (id: number, purgeRecordings: boolean) => basicFetch('DELETE', `cameras/${id}`, { purgeRecordings }, { alertSuccess: true }),
         order: (ids: number[]) => basicFetch('PUT', 'cameras/order', { ids }),
         test: (sourceMain: string, sourceSub: string | null) => basicFetch<CameraTestResult>('POST', 'cameras/test', { sourceMain, sourceSub }),
-        segments: (id: number, from: Date, to: Date, signal?: AbortSignal) => basicFetch<{ segments: SegmentInfo[], events: EventInfo[] }>('GET', `cameras/${id}/segments?from=${from.toISOString()}&to=${to.toISOString()}`, undefined, { signal }),
+        segments: (id: number, from: Date, to: Date, signal?: AbortSignal) => basicFetch<{ segments: SegmentInfo[], events: EventInfo[], motionLog?: boolean }>('GET', `cameras/${id}/segments?from=${from.toISOString()}&to=${to.toISOString()}`, undefined, { signal }),
+        /** registro do movimento (diagnóstico) de um intervalo de até 2 h */
+        motionLog: (id: number, from: number, to: number, signal?: AbortSignal) => basicFetch<{ entries: MotionLogEntry[] }>('GET', `cameras/${id}/motionlog?from=${new Date(from).toISOString()}&to=${new Date(to).toISOString()}`, undefined, { signal, alertError: false }),
         /** gravação manual: começar / parar (parar devolve a exportação do trecho) */
         manual: (id: number, action: 'start' | 'stop') => basicFetch<ManualResult>('POST', `cameras/${id}/manual`, { action }),
     },

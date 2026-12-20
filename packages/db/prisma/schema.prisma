@@ -42,6 +42,12 @@ enum Transcode {
   h264
 }
 
+/// 2026.12.20 - Como o movimento vira evento (ver DetectMode em @nvr/shared): ai = a IA decide | simple = todo movimento
+enum DetectMode {
+  ai
+  simple
+}
+
 /// 2026.12.16 - Como a câmera usa as duas imagens (ver StreamMode em @nvr/shared)
 enum StreamMode {
   /// detecção pela secundária; grava a secundária e chama a principal quando precisa (movimento / gravar sempre)
@@ -148,6 +154,9 @@ model Camera {
   motionSensitivity Int        @default(50) @map("motion_sensitivity")
   /// o que vira evento (separado por vírgula): person, vehicle, animal, other (other = movimento sem nada identificado)
   detectLabels      String     @default("person,vehicle,animal,other") @map("detect_labels")
+  detectMode        DetectMode @default(ai) @map("detect_mode")
+  /// registro do movimento (diagnóstico): o recorder grava onde o detector viu movimento, para mostrar na gravação
+  motionDebug       Boolean    @default(false) @map("motion_debug")
   /// segundos guardados antes/depois do movimento (modo events)
   preSeconds        Int        @default(5) @map("pre_seconds")
   postSeconds       Int        @default(10) @map("post_seconds")

@@ -13,11 +13,12 @@
  * 2026.12.16 - Trechos protegidos (keep: dentro de uma gravação manual) nunca são apagados por 2, 3 ou 4, e as
  *   gravações manuais (eventos) também ficam. Só somem com a câmera removida com "apagar as gravações" ou quando a
  *   pessoa tira a proteção.
+ * 2026.12.20 - Registro do movimento (<id>/motionlog/<dia>): os dias mais velhos que a retenção da câmera somem junto.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, recordingsDir } from '@nvr/db';
-import type { Settings } from '@nvr/shared';
+import { motionLogDirRel, type Settings } from '@nvr/shared';
 import ENV from './env';
 import LogSystem from './log';
 
@@ -101,6 +102,7 @@ export async function runRetention(settings: Settings) {
             removed += await deleteSegments(old);
         }
         await deleteEvents(await prisma.event.findMany({ where: { cameraId: c.id, type: 'motion', startAt: { lt: cutoff } }, select: { id: true, snapshot: true } }));
+        deleteOldMotionLogs(c.id, cutoff);
     }
 
     // 4. disco cheio
@@ -122,6 +124,17 @@ export async function runRetention(settings: Settings) {
     // 5. pastas de dias vazias
     cleanEmptyDirs();
     if (removed) LogSystem.debug(261214130105, `limpeza: ${removed} arquivos apagados`);
+}
+
+/** registro do movimento: apaga os dias (UTC) inteiros antes do corte */
+export function deleteOldMotionLogs(cameraId: number, cutoff: Date) {
+    const dir = path.join(recordingsDir(), motionLogDirRel(cameraId));
+    const keepFrom = cutoff.toISOString().slice(0, 10);
+    let days: string[] = [];
+    try { days = fs.readdirSync(dir); } catch { return; }
+    for (const d of days) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d < keepFrom) fs.rmSync(path.join(dir, d), { recursive: true, force: true });
+    }
 }
 
 function cleanEmptyDirs() {
