@@ -175,6 +175,8 @@ export class CameraWorker {
     /** último quadro de análise (a IA e a foto do evento usam) */
     private lastFrame: Uint8Array | null = null;
     private stationary = new Stationary();
+    /** trocas seguidas do olheiro sem receber quadro (espera cada vez maior) */
+    private watchFailures = 0;
     /** caminhos (relativos) já no índice */
     private indexed = new Set<string>();
     private indexing = false;
@@ -453,17 +455,23 @@ export class CameraWorker {
     }
 
     /**
-     * O olheiro precisa de quadros: se a imagem que ele lê parar por 15 s, passa para a outra (se houver) ou reconecta.
+     * O olheiro precisa de quadros: se a imagem que ele lê parar, passa para a outra (se houver) ou reconecta.
+     * Espera 15 s na primeira vez e dobra a cada troca sem sucesso (até 2 min): com a câmera ou o go2rtc fora, tentar
+     * de novo a cada poucos segundos abre uma sessão nova na câmera a cada vez, e câmera barata tem poucas sessões —
+     * as presas de antes não expiram e ela fica recusando tudo. Volta a 15 s assim que chega um quadro.
      * Na imagem de reserva, tenta voltar para a preferida a cada 2 min.
      */
     private controlWatcher(now: number) {
         if (!this.mot) return;
         const pref = watchPreferred(this.cfg);
         const other: Quality = this.watchQuality === 'main' ? 'sub' : 'main';
+        if (this.lastFrameAt > this.watchSince) this.watchFailures = 0;
         const silentFor = now - Math.max(this.watchSince, this.lastFrameAt);
-        if (silentFor > 15_000) {
+        const wait = Math.min(120_000, 15_000 * 2 ** this.watchFailures);
+        if (silentFor > wait) {
             const next = hasOwnSub(this.cfg) ? other : 'main';
-            LogSystem.warn(261214120110, `detecção sem quadros da imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'} há 15 s: passando para a ${next === 'main' ? 'principal' : 'secundária'}`, { cameraId: this.id });
+            this.watchFailures = Math.min(this.watchFailures + 1, 8);
+            LogSystem.warn(261214120110, `detecção sem quadros da imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'} há ${Math.round(silentFor / 1000)} s: passando para a ${next === 'main' ? 'principal' : 'secundária'} (próxima troca em até ${Math.round(Math.min(120_000, 15_000 * 2 ** this.watchFailures) / 1000)} s)`, { cameraId: this.id });
             this.startWatcher(next);
             return;
         }
