@@ -5,10 +5,11 @@
  * 2026.12.14 - Câmeras: listagem (com a situação vinda do recorder), cadastro e remoção
  * Toda mudança chama bumpConfigRev(): o recorder aplica em ~2 s (go2rtc + gravação).
  * 2026.12.21 - PTZ: a configuração vai na câmera (JSON); a lista diz o que cada usuário pode fazer com ela
+ * 2026.12.21 - Zonas, avisos, alarme e recursos (luz/sirene/falar); a lista diz se o alarme está armado agora
  */
 import 'server-only';
-import { bumpConfigRev, prisma, type Camera, type CameraStatus } from '@nvr/db';
-import { parseDetectLabels, parsePtzConfig, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraStatusInfo, type ConnectionValues, type PtzCaps, type PtzInfo } from '@nvr/shared';
+import { bumpConfigRev, getAlarmMode, prisma, type Camera, type CameraStatus } from '@nvr/db';
+import { alarmArmed, parseAlarm, parseAlerts, parseDetectLabels, parseExtras, parsePtzConfig, parseZones, type AlarmMode, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraStatusInfo, type ConnectionValues, type PtzCaps, type PtzInfo } from '@nvr/shared';
 import { canSee, type AuthInfo } from '@/lib/authenticate';
 import { NotFoundError } from '@/lib/errors';
 
@@ -48,7 +49,13 @@ function ptzInfo(c: Pick<Camera, 'ptz'> & { PtzState?: { caps: string | null } |
     };
 }
 
-const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: Date }[], PtzState?: { caps: string | null } | null }, admin: boolean): CameraInfo => ({
+/** botões de recursos no ao vivo (sirene: só administrador) */
+function extrasInfo(c: Pick<Camera, 'extras'>, admin: boolean) {
+    const x = parseExtras(c.extras);
+    return { light: !!x?.light, siren: admin && !!x?.siren, talk: !!x?.talk };
+}
+
+const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: Date }[], PtzState?: { caps: string | null } | null }, admin: boolean, mode: AlarmMode): CameraInfo => ({
     id: c.id,
     name: c.name,
     enabled: c.enabled,
@@ -59,11 +66,14 @@ const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: D
     status: statusInfo(c, c.Status),
     manualSince: c.Events?.[0]?.startAt.toISOString() ?? null,
     ptz: ptzInfo(c, admin),
+    extras: extrasInfo(c, admin),
+    alarmArmed: alarmArmed(parseAlarm(c.alarm), mode, new Date()),
 });
 
 export async function listCameras(auth: AuthInfo): Promise<CameraInfo[]> {
     const rows = await prisma.camera.findMany({ where: { deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN, PtzState: { select: { caps: true } } }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
-    return rows.filter(c => canSee(auth, c.id)).map(c => toInfo(c, auth.user.role === 'admin'));
+    const mode = await getAlarmMode();
+    return rows.filter(c => canSee(auth, c.id)).map(c => toInfo(c, auth.user.role === 'admin', mode));
 }
 
 /** câmera que o usuário pode ver (senão 404, sem revelar que existe) */
@@ -79,7 +89,7 @@ export async function getCameraDetail(id: number): Promise<CameraDetail> {
     let connection: ConnectionValues | null = null;
     try { connection = c.connection ? (JSON.parse(c.connection) as ConnectionValues) : null; } catch { connection = null; }
     return {
-        ...toInfo(c, true),
+        ...toInfo(c, true, await getAlarmMode()),
         sourceMain: c.sourceMain,
         sourceSub: c.sourceSub,
         connection,
@@ -94,6 +104,11 @@ export async function getCameraDetail(id: number): Promise<CameraDetail> {
         preSeconds: c.preSeconds,
         postSeconds: c.postSeconds,
         ptzConfig: parsePtzConfig(c.ptz),
+        zones: parseZones(c.zones),
+        motionInZonesOnly: c.motionInZonesOnly,
+        alerts: parseAlerts(c.alerts),
+        alarm: parseAlarm(c.alarm),
+        extrasConfig: parseExtras(c.extras),
     };
 }
 
@@ -117,6 +132,11 @@ const toData = (d: CameraSaveData) => ({
     preSeconds: d.preSeconds,
     postSeconds: d.postSeconds,
     ptz: d.ptz ? JSON.stringify(d.ptz) : null,
+    zones: d.zones.length ? JSON.stringify(d.zones) : null,
+    motionInZonesOnly: d.motionInZonesOnly,
+    alerts: d.alerts ? JSON.stringify(d.alerts) : null,
+    alarm: d.alarm ? JSON.stringify(d.alarm) : null,
+    extras: d.extras ? JSON.stringify(d.extras) : null,
 });
 
 export async function createCamera(d: CameraSaveData) {

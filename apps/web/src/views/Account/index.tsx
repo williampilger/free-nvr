@@ -4,6 +4,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Minha conta: nome, senha, aparelhos conectados, instalar o app, sair
+ * 2026.12.21 - Avisos neste aparelho (push)
  */
 import { useEffect, useState } from 'react';
 import { MdLogout } from 'react-icons/md';
@@ -11,6 +12,7 @@ import { toast } from 'react-toastify';
 import { ROLE_LABEL, timeAgo, type DeviceSessionInfo } from '@nvr/shared';
 import API from '@/api';
 import { useAccount } from '@/components/Account';
+import PushSettings from '@/components/PushSettings';
 import { InstallButton } from '@/components/pwa/InstallPwaCard';
 import { Card, Field, Input, PageHeader } from '@/components/ui';
 
@@ -44,6 +46,7 @@ export default function AccountView() {
                     <p className="mb-3 text-ink-muted">Instale para abrir direto da tela inicial, em tela cheia, no celular ou no computador.</p>
                     <InstallButton className="btn btn-primary" />
                 </Card>
+                <PushSettings />
                 <Card title="Nome">
                     <div className="flex gap-2"><Input value={name} onChange={setName} className="flex-1" maxLength={60} /><button className="btn" onClick={() => void saveName()}>Salvar</button></div>
                 </Card>

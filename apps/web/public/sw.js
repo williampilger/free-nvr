@@ -14,8 +14,10 @@
  *
  * ⚠️ Sem skipWaiting automático: a página mostra "Nova versão disponível" e o usuário decide atualizar.
  * ⚠️ Mudou a LÓGICA deste arquivo ou a lista de telas? Incremente SW_VERSION.
+ * 2026.12.21 - Push (v3): avisos de movimento e ALARME. Aviso: notificação normal. Alarme: fica na tela até tocar,
+ *   vibração longa (Android) e, com o app aberto, a página toca a sirene (mensagem 'nvr-alarm'). Tocar abre a câmera.
  */
-const SW_VERSION = 'v2';
+const SW_VERSION = 'v3';
 const STATIC_CACHE = `nvr-static-${SW_VERSION}`;
 const PAGES_CACHE = `nvr-pages-${SW_VERSION}`;
 const APP_ROUTES = ['/', '/gravacoes', '/eventos', '/conta', '/entrar', '/config'];
@@ -121,3 +123,48 @@ async function navigate(req, url) {
         return offline();
     }
 }
+
+// ─── Push (avisos e alarme) ─────────────────────────────────────────────────
+
+const ICON = at('/icons/icon-192.png');
+
+self.addEventListener('push', event => {
+    let p = null;
+    try { p = event.data ? event.data.json() : null; } catch { p = null; }
+    if (!p || !p.title) return;
+    const alarm = p.kind === 'alarm';
+    event.waitUntil((async () => {
+        // app aberto: a página toca a sirene / mostra o aviso por cima
+        const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const w of wins) w.postMessage({ type: alarm ? 'nvr-alarm' : 'nvr-alert', payload: p });
+        await self.registration.showNotification(p.title, {
+            body: p.body,
+            tag: p.tag,
+            renotify: true,
+            requireInteraction: alarm,
+            silent: false,
+            icon: ICON,
+            badge: ICON,
+            vibrate: alarm ? [800, 300, 800, 300, 800, 300, 1500] : [200, 100, 200],
+            timestamp: Date.parse(p.at) || Date.now(),
+            data: { url: at(p.url || '/') },
+            ...(alarm ? { actions: [{ action: 'open', title: 'Ver câmera' }] } : {}),
+        });
+    })());
+});
+
+self.addEventListener('notificationclick', event => {
+    event.notification.close();
+    const url = new URL((event.notification.data && event.notification.data.url) || at('/'), self.location.origin).toString();
+    event.waitUntil((async () => {
+        const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const w of wins) {
+            if (inner(new URL(w.url).pathname) === null) continue;
+            await w.focus();
+            w.postMessage({ type: 'nvr-open', url });
+            return;
+        }
+        await self.clients.openWindow(url);
+    })());
+});
+

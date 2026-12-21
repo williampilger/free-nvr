@@ -48,7 +48,7 @@ export default function CameraPage({ id, initialTime }: { id: number, initialTim
             {cam.status.error && cam.status.state === 'degraded' && <div className="mb-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">{cam.status.error}</div>}
             <CameraView cameraId={cam.id} allowLive={cam.enabled} initialTime={initialTime} hasSub={cam.hasSub}
                 manualSince={cam.manualSince} onManualChange={() => window.dispatchEvent(new Event(RELOAD))}
-                ptz={cam.ptz} admin={admin} onPtzChange={() => window.dispatchEvent(new Event(RELOAD))} />
+                ptz={cam.ptz} admin={admin} onPtzChange={() => window.dispatchEvent(new Event(RELOAD))} extras={cam.extras} />
         </>
     );
 }

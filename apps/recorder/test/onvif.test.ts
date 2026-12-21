@@ -4,12 +4,14 @@
  *
  * 2026.12.21 - Cliente ONVIF do PTZ (packages/db/src/onvif.ts) contra uma câmera falsa: senha (digest com o relógio
  *   da câmera), endereços informados com IP interno, perfil com PTZ, mover/parar/posição, erros em linguagem de gente
+ * 2026.12.21 - HTTP torto (Yoosee): fim de linha só com \n, sem Content-Length, chunked
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { OnvifPtz, testOnvifPtz, xmlAttr, xmlTag, xmlTags } from '../../../packages/db/src/onvif';
+import { httpPostLenient, OnvifPtz, testOnvifPtz, xmlAttr, xmlTag, xmlTags } from '../../../packages/db/src/onvif';
 
 const PASS = 's3nh@!';
 /** relógio da câmera 1 h atrasado */
@@ -114,5 +116,23 @@ describe('ONVIF PTZ', () => {
         const caps = await testOnvifPtz({ host: '127.0.0.1', port: 1, user: 'admin', password: PASS }, false);
         expect(caps.ok).toBe(false);
         expect(caps.error).toMatch(/conexão|respondeu/);
+    });
+
+    it('HTTP torto (só \\n, sem Content-Length / chunked): lê assim mesmo', async () => {
+        const replies = [
+            'HTTP/1.1 200 OK\nContent-Type:application/soap+xml\nServer: gSOAP\n\n<ok>1</ok>',
+            'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n<ok>\r\n6\r\n2</ok>\r\n0\r\n\r\n',
+        ];
+        const srv = net.createServer(sock => {
+            sock.once('data', () => sock.end(replies.shift() ?? ''));
+        });
+        await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()));
+        const p = (srv.address() as AddressInfo).port;
+        const a = await httpPostLenient(`http://127.0.0.1:${p}/onvif/device_service`, 'application/soap+xml', '<x/>', 2000);
+        expect(a).toEqual({ status: 200, text: '<ok>1</ok>' });
+        const b = await httpPostLenient(`http://127.0.0.1:${p}/onvif/device_service`, 'application/soap+xml', '<x/>', 2000);
+        expect(b.text).toBe('<ok>2</ok>');
+        srv.close();
+        await expect(httpPostLenient('http://127.0.0.1:1/x', 'text/xml', '', 2000)).rejects.toThrow(/recusou a conexão/);
     });
 });

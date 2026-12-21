@@ -8,12 +8,13 @@
  * `basicFetch` NUNCA lança exceção: retorna { conex, reqStat, success, data, msg }.
  * Vídeo (ao vivo e gravado) e fotos não passam por aqui: são URLs usadas direto no <video>/<img> (ver `urls`).
  * 2026.12.21 - PTZ (joystick, posição padrão/limites, testar)
+ * 2026.12.21 - Avisos por push, modo do alarme, luz/sirene, descobrir recursos da câmera
  */
 import { toast } from 'react-toastify';
 import { withBase } from '@/lib/basePath';
 import {
     cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
-    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type OutageInfo, type PtzCaps, type PtzCommandInput, type PtzSetup, type PtzStateInfo, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
+    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type OutageInfo, type AlarmMode, type CameraFeatures, type PushDeviceInfo, type PushSubscribeData, type PtzCaps, type PtzCommandInput, type PtzSetup, type PtzStateInfo, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
     type SystemInfo, type UserInfo, type UserSaveData,
 } from '@nvr/shared';
 
@@ -122,6 +123,20 @@ const API = {
         /** gravação manual: começar / parar (parar devolve a exportação do trecho) */
         manual: (id: number, action: 'start' | 'stop') => basicFetch<ManualResult>('POST', `cameras/${id}/manual`, { action }),
     },
+    push: {
+        info: (endpoint: string | null) => basicFetch<{ publicKey: string, devices: PushDeviceInfo[] }>('GET', `push${endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : ''}`, undefined, { alertError: false }),
+        subscribe: (d: PushSubscribeData) => basicFetch<{ publicKey: string, devices: PushDeviceInfo[] }>('POST', 'push', d),
+        unsubscribe: (by: { endpoint?: string, id?: number }) => basicFetch<{ publicKey: string, devices: PushDeviceInfo[] }>('DELETE', 'push', by),
+        test: (endpoint: string | null, kind: 'alert' | 'alarm') => basicFetch<{ msg: string }>('POST', 'push/test', { endpoint, kind }, { alertSuccess: true }),
+    },
+    alarm: {
+        get: () => basicFetch<{ mode: AlarmMode }>('GET', 'alarm', undefined, { alertError: false }),
+        /** 🔐 admin */
+        set: (mode: AlarmMode) => basicFetch<{ mode: AlarmMode }>('POST', 'alarm', { mode }),
+    },
+    output: (id: number, which: 'light' | 'siren', on: boolean) => basicFetch<{ on: boolean }>('POST', `cameras/${id}/output`, { which, on }),
+    /** 🔐 admin: não mexe na câmera */
+    features: (d: { host: string, port: number, user: string, password: string, cameraId: number | null }) => basicFetch<{ features: CameraFeatures }>('POST', 'cameras/features', d),
     ptz: {
         state: (id: number, signal?: AbortSignal) => basicFetch<{ state: PtzStateInfo }>('GET', `cameras/${id}/ptz`, undefined, { signal, alertError: false }),
         /** joystick: o erro é mostrado por quem chama (sem um aviso a cada repetição) */

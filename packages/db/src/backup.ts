@@ -3,7 +3,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Backup da CONFIGURAÇÃO (câmeras, usuários, permissões e ajustes) em um arquivo JSON
- * 2026.12.21 - Câmeras levam a configuração de PTZ (ptz)
+ * 2026.12.21 - Câmeras levam a configuração de PTZ (ptz), zonas, avisos, alarme e recursos
  *
  * ⚠️ As gravações NÃO entram (são grandes demais e vencem sozinhas). O índice delas também não.
  * ⚠️ O arquivo tem as senhas das câmeras (nas fontes) e os hashes das senhas dos usuários: guarde com cuidado.
@@ -28,6 +28,7 @@ export type BackupFile = {
         id: number, name: string, enabled: boolean, sortOrder: number, sourceMain: string, sourceSub: string | null, connection: string | null,
         recordMode: string, recordAudio: boolean, transcode: string, streamMode?: string, retentionDays: number | null, motionEnabled: boolean,
         motionSensitivity: number, detectLabels?: string, detectMode?: string, motionDebug?: boolean, preSeconds: number, postSeconds: number, ptz?: string | null,
+        zones?: string | null, motionInZonesOnly?: boolean, alerts?: string | null, alarm?: string | null, extras?: string | null,
     }[];
     users: { id: number, name: string, login: string, passwordHash: string, role: string, allCameras: boolean, active: boolean }[];
     userCameras: { userId: number, cameraId: number }[];
@@ -49,6 +50,7 @@ export async function exportConfig(): Promise<BackupFile> {
             id: c.id, name: c.name, enabled: c.enabled, sortOrder: c.sortOrder, sourceMain: c.sourceMain, sourceSub: c.sourceSub, connection: c.connection,
             recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled,
             motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, detectMode: c.detectMode, motionDebug: c.motionDebug, preSeconds: c.preSeconds, postSeconds: c.postSeconds, ptz: c.ptz,
+            zones: c.zones, motionInZonesOnly: c.motionInZonesOnly, alerts: c.alerts, alarm: c.alarm, extras: c.extras,
         })),
         users: users.map(u => ({ id: u.id, name: u.name, login: u.login, passwordHash: u.passwordHash, role: u.role, allCameras: u.allCameras, active: u.active })),
         userCameras: userCameras.filter(uc => cameras.some(c => c.id === uc.cameraId)),
@@ -91,6 +93,11 @@ export async function restoreConfig(b: BackupFile) {
                 motionDebug: c.motionDebug === true,
                 // backups de antes de 2026.12.21: sem PTZ
                 ptz: typeof c.ptz === 'string' ? c.ptz : null,
+                zones: typeof c.zones === 'string' ? c.zones : null,
+                motionInZonesOnly: c.motionInZonesOnly === true,
+                alerts: typeof c.alerts === 'string' ? c.alerts : null,
+                alarm: typeof c.alarm === 'string' ? c.alarm : null,
+                extras: typeof c.extras === 'string' ? c.extras : null,
                 postSeconds: c.postSeconds, deletedAt: null, purgeRequested: false,
             };
             await tx.camera.upsert({ where: { id: c.id }, create: { id: c.id, ...data }, update: data });

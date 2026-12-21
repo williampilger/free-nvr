@@ -41,6 +41,7 @@
  *    andamento ficam);
  *  - logo depois de travada, buraco ou quadro estragado (settle), mais de GLOBAL_AFTER_GAP dos blocos mexendo é troca
  *    da imagem (o fundo recomeça), não objeto. Fora disso continua 75%, para não perder o carro grande de perto.
+ * 2026.12.21 - Máscara (zonas): com `setMask`, bloco fora das zonas não decide (nem conta na troca da imagem inteira).
  */
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_W, type Box } from './ai';
 
@@ -137,6 +138,13 @@ export class MotionDetector {
     trace: MotionTrace | null = null;
     /** caixa da área que mexeu no último quadro com objeto */
     box: Box | null = null;
+    /** blocos que valem (1) — zonas; null = imagem inteira */
+    private mask: Uint8Array | null = null;
+
+    /** só estes blocos contam (MOTION_GRID, linha a linha); null = todos */
+    setMask(mask: Uint8Array | null) {
+        this.mask = mask && mask.length === CELLS && mask.some(v => v) ? mask : null;
+    }
 
     /** quadros ignorados no começo (o fundo e o ruído ainda estão se formando) */
     static WARMUP = 8;
@@ -249,7 +257,7 @@ export class MotionDetector {
             for (let cx = 0; cx < GW; cx++) {
                 const c = cy * GW + cx;
                 const mg = st.mg[c], mb = st.mb[c];
-                const valid = mg > 12 && mg < 243 && mb > 12 && mb < 243 && st.clip[c] < 0.2;
+                const valid = mg > 12 && mg < 243 && mb > 12 && mb < 243 && st.clip[c] < 0.2 && (!this.mask || this.mask[c] === 1);
                 let m = 0;
                 if (valid) {
                     nValid++;

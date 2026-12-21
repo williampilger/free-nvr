@@ -4,10 +4,12 @@
  *
  * 2026.12.14 - Validação (zod) das entradas da API. O front usa os mesmos esquemas nos formulários.
  * 2026.12.21 - Câmera com PTZ (ptz); os esquemas do PTZ ficam em ptz.ts
+ * 2026.12.21 - Zonas, avisos, alarme e recursos (alerts.ts)
  */
 import { z } from 'zod';
 import { DETECT_MODES, OBJECT_LABELS, RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
 import { RTSP_TRANSPORTS } from './presets';
+import { zodSchema_alarm, zodSchema_alerts, zodSchema_extras, zodSchema_zones } from './alerts';
 import { zodSchema_ptzConfig } from './ptz';
 import { SETTINGS_SCHEMA } from './settings';
 
@@ -83,7 +85,16 @@ export const zodSchema_cameraSave = z.object({
     postSeconds: z.number().int().min(2).max(300).default(10),
     /** null = sem PTZ */
     ptz: zodSchema_ptzConfig.nullable().default(null),
-});
+    zones: zodSchema_zones,
+    /** detectar movimento só dentro das zonas */
+    motionInZonesOnly: z.boolean().default(false),
+    /** null = sem avisos */
+    alerts: zodSchema_alerts.nullable().default(null),
+    /** null = sem alarme */
+    alarm: zodSchema_alarm.nullable().default(null),
+    /** luz, sirene e falar; null = nenhum */
+    extras: zodSchema_extras.nullable().default(null),
+}).refine(d => !d.motionInZonesOnly || d.zones.length > 0, { message: 'Para detectar só dentro das zonas, desenhe pelo menos uma zona', path: ['motionInZonesOnly'] });
 export type CameraSaveData = z.infer<typeof zodSchema_cameraSave>;
 
 /** "Testar conexão": fontes ainda não salvas */

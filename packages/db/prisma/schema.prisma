@@ -15,6 +15,7 @@
 // 2026.12.21 - Quedas (outages): quando a câmera ficou sem imagem ou o gravador esteve parado
 // 2026.12.21 - OutageKind.detection: a detecção de movimento ficou sem imagem com a gravação rodando
 // 2026.12.21 - PTZ: Camera.ptz (configuração, JSON) e PtzState (posição, quem está mexendo, o que a câmera suporta)
+// 2026.12.21 - Zonas, avisos, alarme e recursos (luz/sirene/falar) na câmera (JSON); PushSubscription (aparelhos)
 // ─────────────────────────────────────────────────────────────────────────────
 
 generator client {
@@ -106,6 +107,7 @@ model User {
 
   Sessions UserSession[]
   Cameras  UserCamera[]
+  Push     PushSubscription[]
 
   @@map("users")
 }
@@ -126,6 +128,31 @@ model UserSession {
 
   @@index([userId])
   @@map("user_sessions")
+}
+
+/// 2026.12.21 - Aparelho que recebe avisos por push (Web Push). Um por navegador/app instalado; some no logout do
+/// aparelho (sessionId) ou quando o serviço de push diz que a inscrição acabou (404/410).
+model PushSubscription {
+  id         Int       @id @default(autoincrement())
+  userId     Int       @map("user_id")
+  /// sessão que inscreveu (logout = para de receber)
+  sessionId  Int?      @map("session_id")
+  endpoint   String    @unique
+  p256dh     String
+  auth       String
+  deviceName String    @map("device_name")
+  alerts     Boolean   @default(true)
+  alarms     Boolean   @default(true)
+  /// JSON de ids das câmeras (null = todas as que o usuário vê)
+  cameraIds  String?   @map("camera_ids")
+  failures   Int       @default(0)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  lastSentAt DateTime? @map("last_sent_at")
+
+  User User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_subscriptions")
 }
 
 /// Câmeras que um usuário com allCameras = false pode ver
@@ -175,6 +202,16 @@ model Camera {
   postSeconds       Int        @default(10) @map("post_seconds")
   /// 2026.12.21 - PTZ (JSON de PtzConfig em @nvr/shared); null = câmera sem PTZ
   ptz               String?
+  /// 2026.12.21 - zonas (JSON de Zone[] em @nvr/shared)
+  zones             String?
+  /// detectar movimento só dentro das zonas (fora delas o detector ignora)
+  motionInZonesOnly Boolean    @default(false) @map("motion_in_zones_only")
+  /// avisos por push (JSON de AlertRules); null = sem aviso
+  alerts            String?
+  /// alarme por horário (JSON de AlarmRules); null = sem alarme
+  alarm             String?
+  /// luz, sirene e falar pelo ONVIF/go2rtc (JSON de CameraExtras)
+  extras            String?
   createdAt         DateTime   @default(now()) @map("created_at")
   updatedAt         DateTime   @updatedAt @map("updated_at")
   deletedAt         DateTime?  @map("deleted_at")

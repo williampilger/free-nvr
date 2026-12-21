@@ -38,20 +38,24 @@ export function ptzTarget(c: Pick<Camera, 'connection' | 'sourceMain'>, port: nu
 
 // ─── Conexões (uma por câmera, reaproveitada) ───────────────────────────────
 
-const sessions = new Map<number, { key: string, at: number, ptz: Promise<OnvifPtz> }>();
+const sessions = new Map<string, { key: string, at: number, ptz: Promise<OnvifPtz> }>();
 const SESSION_TTL = 10 * 60_000;
 
-/** conexão ONVIF da câmera (descobre perfil e endereços uma vez a cada 10 min, ou quando o cadastro muda) */
-export function ptzSession(cameraId: number, t: OnvifTarget): Promise<OnvifPtz> {
+/**
+ * Conexão ONVIF da câmera (descobre perfil e endereços uma vez a cada 10 min, ou quando o cadastro muda).
+ * `requirePtz` false: também serve câmera sem PTZ (luz/sirene por relé).
+ */
+export function ptzSession(cameraId: number, t: OnvifTarget, requirePtz = true): Promise<OnvifPtz> {
+    const id = `${cameraId}:${requirePtz ? 'ptz' : 'any'}`;
     const key = `${t.host}:${t.port}:${t.user}:${t.password}`;
-    const s = sessions.get(cameraId);
+    const s = sessions.get(id);
     if (s && s.key === key && Date.now() - s.at < SESSION_TTL) return s.ptz;
-    const ptz = OnvifPtz.connect(t);
-    sessions.set(cameraId, { key, at: Date.now(), ptz });
-    ptz.catch(() => { if (sessions.get(cameraId)?.ptz === ptz) sessions.delete(cameraId); });
+    const ptz = OnvifPtz.connect(t, requirePtz);
+    sessions.set(id, { key, at: Date.now(), ptz });
+    ptz.catch(() => { if (sessions.get(id)?.ptz === ptz) sessions.delete(id); });
     return ptz;
 }
-export const dropPtzSession = (cameraId: number) => sessions.delete(cameraId);
+export const dropPtzSession = (cameraId: number) => { sessions.delete(`${cameraId}:ptz`); sessions.delete(`${cameraId}:any`); };
 
 // ─── Estado (banco) ─────────────────────────────────────────────────────────
 

@@ -4,9 +4,11 @@
  *
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  * 2026.12.21 - PTZ: CameraInfo.ptz (resumo para quem vê) e CameraDetail.ptzConfig (admin)
+ * 2026.12.21 - Zonas, avisos, alarme, luz/sirene/falar
  */
 import type { DetectMode, ObjectLabel, OutageKind, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
+import type { AlarmRules, AlertRules, CameraExtras, Zone } from './alerts';
 import type { PtzConfig, PtzInfo } from './ptz';
 import type { Settings, SettingKey } from './settings';
 
@@ -49,6 +51,10 @@ export type CameraInfo = {
     manualSince: string | null;
     /** câmera que gira (PTZ ligado), com o que este usuário pode fazer; null = sem PTZ */
     ptz: PtzInfo | null;
+    /** botões do ao vivo: luz, sirene (administrador) e falar */
+    extras: { light: boolean, siren: boolean, talk: boolean };
+    /** alarme armado agora nesta câmera */
+    alarmArmed: boolean;
 };
 
 /** só para o admin (tela de edição): inclui as fontes com senha */
@@ -68,6 +74,11 @@ export type CameraDetail = CameraInfo & {
     preSeconds: number;
     postSeconds: number;
     ptzConfig: PtzConfig | null;
+    zones: Zone[];
+    motionInZonesOnly: boolean;
+    alerts: AlertRules | null;
+    alarm: AlarmRules | null;
+    extrasConfig: CameraExtras | null;
 };
 
 /** keep: protegido da limpeza (dentro de uma gravação manual) */

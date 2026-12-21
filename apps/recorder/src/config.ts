@@ -4,9 +4,10 @@
  *
  * 2026.12.14 - Lê as câmeras ativas do banco no formato do recorder
  * 2026.12.21 - PTZ: configuração e onde falar ONVIF com a câmera
+ * 2026.12.21 - Zonas, avisos, alarme e recursos (luz/sirene)
  */
 import { cameraPtz, prisma, ptzTarget } from '@nvr/db';
-import { parseDetectLabels } from '@nvr/shared';
+import { parseAlarm, parseAlerts, parseDetectLabels, parseExtras, parseZones } from '@nvr/shared';
 import type { CamConfig } from './camera';
 import type { StreamSpec } from './go2rtc';
 
@@ -29,6 +30,8 @@ export async function loadCameras(): Promise<{ all: CamConfig[], enabled: CamCon
         transcode: r.transcode, streamMode: r.streamMode, motionEnabled: r.motionEnabled, motionSensitivity: r.motionSensitivity, detectLabels: parseDetectLabels(r.detectLabels), detectMode: r.detectMode, motionDebug: r.motionDebug, preSeconds: r.preSeconds, postSeconds: r.postSeconds,
         manual: r.Events.length > 0,
         ...ptzOf(r),
+        zones: parseZones(r.zones), motionInZonesOnly: r.motionInZonesOnly, alerts: parseAlerts(r.alerts), alarm: parseAlarm(r.alarm), extras: parseExtras(r.extras),
+        connection: r.connection,
     }));
     const enabledIds = new Set(rows.filter(r => r.enabled).map(r => r.id));
     return { all, enabled: all.filter(c => enabledIds.has(c.id)), disabledIds: rows.filter(r => !r.enabled).map(r => r.id) };

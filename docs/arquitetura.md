@@ -74,6 +74,13 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 - **Joystick: a web fala direto com a câmera** (o laço do banco de 2 s seria lento para mover na mão). Não é exceção à regra "web e recorder só conversam pelo banco": a web não fala com o recorder, e o recorder fica sabendo pelo `PtzState`. O aparelho repete o comando a cada ~300 ms; sem comando por 1,2 s (ou chegando num limite) a web manda parar.
 - **Recorder** (`apps/recorder/src/ptz.ts`, um por câmera com PTZ): lê o `PtzState` a cada 500 ms. Câmera girando (qualquer um) → os quadros não vão para o detector até assentar (1,5 s); depois o fundo recomeça e os objetos parados são esquecidos. Seguir: alvo da IA (ou a área que mexeu) fora do meio → um passo (gira um tempo proporcional e para) e espera assentar. Volta para a posição padrão depois de `returnAfterSeconds` sem mexer e sem movimento em andamento. Com alguém no joystick (`manualUntil`), não faz nada.
 
+## Zonas, avisos e alarme
+
+- Por câmera: `zones` (polígonos 0..1), `motionInZonesOnly`, `alerts` e `alarm` (JSON, esquemas em `packages/shared/src/alerts.ts`). Com "só dentro das zonas", o recorder passa ao `MotionDetector` uma máscara da grade (`zonesMask`): célula fora não conta.
+- `Notifier` (`apps/recorder/src/notify.ts`), um por câmera: a cada objeto (rótulo da IA, ou "other" sem IA) confere alvo e zona (`boxInZones`: pés ou centro). Alarme armado (`alarmArmed`: modo `_alarmMode` = auto/armed/disarmed + horários no fuso do container) → push urgente uma vez por movimento e sirene/luz da câmera; senão aviso comum respeitando `cooldownSeconds`.
+- Push (`packages/db/src/push.ts`, sem dependência): VAPID ES256 (chaves P-256 em `_vapid`), carga criptografada aes128gcm (RFC 8291). `PushSubscription` por aparelho, ligada à sessão (desconectar apaga); 404/410 ou mais de 20 falhas apagam a inscrição. O service worker (`public/sw.js`) mostra a notificação e, com o app aberto, avisa a página (`AlarmListener`: sirene WebAudio + tela de alarme).
+- Luz/sirene (`packages/db/src/extras.ts`): `SendAuxiliaryCommand` ou `SetRelayOutputState` pelo ONVIF, com desligamento automático. A web chama direto (botões do ao vivo); o recorder chama no alarme. Falar: WebRTC do go2rtc com `microphone` (backchannel RTSP da câmera).
+
 ## Limpeza (a cada minuto)
 
 1. Câmera removida com "apagar as gravações": tudo dela, já.

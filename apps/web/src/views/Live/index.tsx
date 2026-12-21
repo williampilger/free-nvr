@@ -4,6 +4,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Início: todas as câmeras ao vivo numa grade
+ * 2026.12.21 - Modo do alarme (armado/desarmado) no topo, quando alguma câmera tem alarme; selo de alarme armado
  *  - usa a imagem secundária (leve) de cada câmera; tocar abre a câmera (imagem principal, som, gravações)
  *  - colunas automáticas pela quantidade de câmeras e tamanho da tela, ou escolhidas (fica salvo no aparelho)
  *  - tela cheia da grade inteira (monitor na parede / TV)
@@ -14,6 +15,7 @@ import { MdAdd, MdFullscreen, MdGridView } from 'react-icons/md';
 import { streamName, type CameraInfo } from '@nvr/shared';
 import API, { urls } from '@/api';
 import { useIsAdmin } from '@/components/Account';
+import AlarmMode from '@/components/AlarmMode';
 import LivePlayer, { toggleFullscreen } from '@/components/LivePlayer';
 import { InstallPwaCard } from '@/components/pwa/InstallPwaCard';
 import { Empty, Segmented, Spinner, StatusBadge } from '@/components/ui';
@@ -40,6 +42,7 @@ export default function LiveView() {
         return () => mq.removeEventListener('change', on);
     }, []);
 
+    const [reload, setReload] = useState(0);
     useEffect(() => {
         let alive = true;
         const load = async () => {
@@ -49,7 +52,7 @@ export default function LiveView() {
         void load();
         const iv = setInterval(() => void load(), 10_000);
         return () => { alive = false; clearInterval(iv); };
-    }, []);
+    }, [reload]);
 
     const pick = (c: Cols) => {
         setCols(c);
@@ -81,6 +84,8 @@ export default function LiveView() {
                                 { value: 0 as Cols, label: <MdGridView />, title: 'Automático' },
                                 { value: 1 as Cols, label: '1' }, { value: 2 as Cols, label: '2' }, { value: 3 as Cols, label: '3' }, { value: 4 as Cols, label: '4' },
                             ]} />
+                            <div className="ml-auto" />
+                            <AlarmMode admin={admin} armedCount={visible.filter(c => c.alarmArmed).length} onChange={() => setReload(x => x + 1)} />
                             <button className="btn btn-ghost btn-xs" onClick={() => toggleFullscreen(grid.current)} title="Tela cheia"><MdFullscreen className="text-lg" /> <span className="hidden sm:inline">Tela cheia</span></button>
                         </div>
                         <div ref={grid} className={`grid gap-1 bg-app md:gap-2 ${GRID[n]}`}>

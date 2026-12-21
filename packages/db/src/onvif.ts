@@ -9,9 +9,15 @@
  * tempo, e câmera barata costuma estar com o relógio errado), endereços dos serviços, perfil com PTZ, nós (o que
  * ela suporta), mover contínuo / parar / posição / ir para posição / Home / presets.
  * ⚠️ A senha nunca vai para mensagem de erro nem para log.
+ * 2026.12.21 - HTTP feito à mão (socket), tolerante: o servidor ONVIF da Yoosee responde um HTTP que o fetch do Node
+ *   recusa (ele é estrito com o formato; o go2rtc, em Go, aceita), e o teste dava "não aceitou a conexão". Agora lê
+ *   o que vier (fim de linha só com \n, cabeçalhos tortos, sem Content-Length, chunked) e, se falhar, diz o motivo real.
+ * 2026.12.21 - Recursos extras: comandos auxiliares do PTZ (luz, sirene...), relés (saídas) e se há alto-falante.
+ *   `connect(t, false)` aceita câmera sem PTZ (para os recursos).
  */
 import crypto from 'node:crypto';
-import type { PtzCaps } from '@nvr/shared';
+import net from 'node:net';
+import type { CameraFeatures, PtzCaps } from '@nvr/shared';
 
 export type OnvifTarget = { host: string, port: number, user: string, password: string };
 
@@ -24,6 +30,7 @@ const NS = [
     'xmlns:tds="http://www.onvif.org/ver10/device/wsdl"',
     'xmlns:trt="http://www.onvif.org/ver10/media/wsdl"',
     'xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"',
+    'xmlns:tmd="http://www.onvif.org/ver10/deviceIO/wsdl"',
     'xmlns:tt="http://www.onvif.org/ver10/schema"',
 ].join(' ');
 
@@ -60,17 +67,86 @@ function security(user: string, password: string, offsetMs: number) {
         + '</UsernameToken></Security></s:Header>';
 }
 
+/** decodifica corpo "chunked" (tolerante: para no que conseguir) */
+function unchunk(b: Buffer): Buffer {
+    const out: Buffer[] = [];
+    let i = 0;
+    while (i < b.length) {
+        const nl = b.indexOf('\n', i);
+        if (nl < 0) break;
+        const size = parseInt(b.subarray(i, nl).toString('latin1').trim(), 16);
+        if (!Number.isFinite(size) || size <= 0) break;
+        out.push(b.subarray(nl + 1, nl + 1 + size));
+        i = nl + 1 + size;
+        while (b[i] === 13 || b[i] === 10) i++;
+    }
+    return Buffer.concat(out);
+}
+
+/**
+ * POST HTTP/1.1 por socket, com `Connection: close`, lendo a resposta sem exigir HTTP perfeito.
+ * Devolve status e corpo; erro de rede vem como OnvifError 'network' com o motivo (recusou, sem rota, não respondeu...).
+ */
+export function httpPostLenient(url: string, contentType: string, body: string, timeoutMs: number): Promise<{ status: number, text: string }> {
+    const u = new URL(url);
+    if (u.protocol !== 'http:') return Promise.reject(new OnvifError(`Endereço ONVIF não suportado (${u.protocol})`, 'network'));
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const port = Number(u.port || 80);
+    const payload = Buffer.from(body, 'utf8');
+    const head = `POST ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: ${contentType}\r\nContent-Length: ${payload.length}\r\nConnection: close\r\n\r\n`;
+    return new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let done = false;
+        const sock = net.connect({ host, port });
+        const fail = (msg: string) => { if (done) return; done = true; sock.destroy(); reject(new OnvifError(`A câmera ${msg} no ONVIF (${u.host})`, 'network')); };
+        const finish = () => {
+            if (done) return;
+            const raw = Buffer.concat(chunks);
+            // separador cabeçalho/corpo: \r\n\r\n ou só \n\n
+            let sep = raw.indexOf('\r\n\r\n'), skip = 4;
+            const lf = raw.indexOf('\n\n');
+            if (sep < 0 || (lf >= 0 && lf < sep)) { sep = lf; skip = 2; }
+            if (sep < 0) return fail(raw.length ? 'respondeu algo que não é HTTP' : 'fechou a conexão sem responder');
+            const headText = raw.subarray(0, sep).toString('latin1');
+            const status = Number(/^HTTP\/\d(?:\.\d)?\s+(\d{3})/i.exec(headText)?.[1] ?? NaN);
+            if (!Number.isFinite(status)) return fail('respondeu algo que não é HTTP');
+            let b: Buffer = raw.subarray(sep + skip);
+            if (/^transfer-encoding:\s*chunked/im.test(headText)) b = unchunk(b);
+            else {
+                const len = Number(/^content-length:\s*(\d+)/im.exec(headText)?.[1] ?? NaN);
+                if (Number.isFinite(len) && len < b.length) b = b.subarray(0, len);
+            }
+            done = true;
+            sock.destroy();
+            resolve({ status, text: b.toString('utf8') });
+        };
+        sock.setTimeout(timeoutMs, () => (chunks.length ? finish() : fail('não respondeu')));
+        sock.on('connect', () => { sock.write(head); sock.write(payload); });
+        sock.on('data', c => {
+            chunks.push(c);
+            // resposta completa com Content-Length: não espera a câmera fechar
+            const raw = Buffer.concat(chunks);
+            const m = /\r?\n\r?\n/.exec(raw.toString('latin1'));
+            if (!m) return;
+            const len = Number(/^content-length:\s*(\d+)/im.exec(raw.subarray(0, m.index).toString('latin1'))?.[1] ?? NaN);
+            if (Number.isFinite(len) && raw.length - (m.index + m[0].length) >= len) finish();
+        });
+        sock.on('end', finish);
+        sock.on('close', finish);
+        sock.on('error', (e: NodeJS.ErrnoException) => {
+            const why: Record<string, string> = { ECONNREFUSED: 'recusou a conexão (porta errada ou ONVIF desligado)', EHOSTUNREACH: 'está fora da rede', ENETUNREACH: 'está fora da rede', ETIMEDOUT: 'não respondeu', ECONNRESET: 'derrubou a conexão' };
+            if (e.code === 'ECONNRESET' && chunks.length) return finish();
+            fail(why[e.code ?? ''] ?? `deu erro de conexão (${e.code ?? e.message})`);
+        });
+    });
+}
+
 async function soap(url: string, body: string, auth: { user: string, password: string, offsetMs: number } | null, timeoutMs = 4000): Promise<string> {
     const env = `<?xml version="1.0" encoding="UTF-8"?><s:Envelope ${NS}>${auth ? security(auth.user, auth.password, auth.offsetMs) : ''}<s:Body>${body}</s:Body></s:Envelope>`;
-    let res: Response;
-    try {
-        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/soap+xml; charset=utf-8' }, body: env, signal: AbortSignal.timeout(timeoutMs) });
-    } catch (e) {
-        const why = (e as Error).name === 'TimeoutError' ? 'não respondeu' : 'não aceitou a conexão';
-        throw new OnvifError(`A câmera ${why} no ONVIF (${new URL(url).host})`, 'network');
-    }
-    const text = await res.text();
-    if (!res.ok || /<(?:\w+:)?Fault\b/.test(text)) {
+    const res = await httpPostLenient(url, 'application/soap+xml; charset=utf-8', env, timeoutMs);
+    const text = res.text;
+    const ok = res.status >= 200 && res.status < 300;
+    if (!ok || /<(?:\w+:)?Fault\b/.test(text)) {
         const reason = (xmlTag(text, 'Text') ?? xmlTag(text, 'Reason') ?? '').replace(/<[^>]+>/g, '').trim();
         const sub = xmlTags(text, 'Value').map(v => v.body.trim()).join(' ');
         if (res.status === 401 || /NotAuthorized|Sender not authorized|authority/i.test(`${reason} ${sub}`)) throw new OnvifError('Usuário ou senha do ONVIF recusados pela câmera', 'auth');
@@ -89,6 +165,14 @@ export type OnvifPtzInfo = {
     zoom: boolean;
     home: boolean;
     maxPresets: number;
+    /** comandos auxiliares que os nós do PTZ declaram (ex.: tt:Wiper|On) */
+    auxCommands: string[];
+    /** tem perfil com PTZ */
+    ptz: boolean;
+    deviceUrl: string;
+    mediaUrl: string;
+    /** endereço do serviço de entradas/saídas (relés), se a câmera informar */
+    ioUrl: string | null;
 };
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -108,7 +192,7 @@ export class OnvifPtz {
         try { const u = new URL(xaddr.trim()); return `${this.base}${u.pathname}${u.search}`; } catch { return `${this.base}${fallback}`; }
     }
 
-    static async connect(t: OnvifTarget): Promise<OnvifPtz> {
+    static async connect(t: OnvifTarget, requirePtz = true): Promise<OnvifPtz> {
         const c = new OnvifPtz(t);
         const device = `${c.base}/onvif/device_service`;
         // relógio da câmera (sem senha)
@@ -124,11 +208,12 @@ export class OnvifPtz {
             if ((e as OnvifError).kind === 'network') throw e;
         }
         // endereços dos serviços
-        let mediaUrl = `${c.base}/onvif/media_service`, ptzUrl = `${c.base}/onvif/ptz_service`;
+        let mediaUrl = `${c.base}/onvif/media_service`, ptzUrl = `${c.base}/onvif/ptz_service`, ioUrl: string | null = null;
         try {
             const caps = await soap(device, '<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>', c.auth);
-            const media = xmlTag(caps, 'Media'), ptz = xmlTag(caps, 'PTZ');
+            const media = xmlTag(caps, 'Media'), ptz = xmlTag(caps, 'PTZ'), io = xmlTag(caps, 'DeviceIO');
             mediaUrl = c.fix(media ? xmlTag(media, 'XAddr') : null, '/onvif/media_service');
+            if (io && xmlTag(io, 'XAddr')) ioUrl = c.fix(xmlTag(io, 'XAddr'), '/onvif/deviceio_service');
             if (ptz) ptzUrl = c.fix(xmlTag(ptz, 'XAddr'), '/onvif/ptz_service');
             else ptzUrl = '';
         } catch (e) {
@@ -137,21 +222,26 @@ export class OnvifPtz {
         // perfil com PTZ
         const profilesXml = await soap(mediaUrl, '<trt:GetProfiles/>', c.auth);
         const profiles = xmlTags(profilesXml, 'Profiles').map(p => ({ token: xmlAttr(p.attrs, 'token') ?? '', ptz: /PTZConfiguration\b/.test(p.body) }));
-        const prof = profiles.find(p => p.ptz) ?? null;
-        if (!prof || !prof.token) throw new OnvifError('A câmera não tem PTZ pelo ONVIF (nenhum perfil com controle de movimento)', 'unsupported');
+        const prof = profiles.find(p => p.ptz) ?? (requirePtz ? null : profiles.find(p => p.token) ?? null);
+        if (!prof || !prof.token) {
+            throw new OnvifError(requirePtz ? 'A câmera não tem PTZ pelo ONVIF (nenhum perfil com controle de movimento)' : 'A câmera não informou nenhum perfil de vídeo pelo ONVIF', 'unsupported');
+        }
+        const hasPtz = profiles.some(p => p.ptz);
         if (!ptzUrl) ptzUrl = device; // algumas atendem tudo no mesmo endereço
         // o que os nós suportam
         let continuous = true, absolute = false, zoom = false, home = false, maxPresets = 0;
-        try {
+        let auxCommands: string[] = [];
+        if (hasPtz) try {
             const nodes = await soap(ptzUrl, '<tptz:GetNodes/>', c.auth);
             continuous = /ContinuousPanTiltVelocitySpace/.test(nodes);
             absolute = /AbsolutePanTiltPositionSpace/.test(nodes);
             zoom = /ContinuousZoomVelocitySpace/.test(nodes);
             home = /HomeSupported>\s*true/i.test(nodes);
             maxPresets = Number(xmlTag(nodes, 'MaximumNumberOfPresets') ?? 0) || 0;
+            auxCommands = [...new Set(xmlTags(nodes, 'AuxiliaryCommands').map(a => a.body.trim()).filter(Boolean))];
             if (!continuous && !absolute) continuous = true; // nó sem espaços declarados: tenta mesmo assim
         } catch { /* sem GetNodes: tenta o contínuo */ }
-        c.info = { profileToken: prof.token, ptzUrl, continuous, absolute, zoom, home, maxPresets };
+        c.info = { profileToken: prof.token, ptzUrl, continuous, absolute, zoom, home, maxPresets, auxCommands, ptz: hasPtz, deviceUrl: device, mediaUrl, ioUrl };
         return c;
     }
 
@@ -190,6 +280,30 @@ export class OnvifPtz {
     async gotoHome() { await this.p(`<tptz:GotoHomePosition>${this.tok}</tptz:GotoHomePosition>`); }
     async setHome() { await this.p(`<tptz:SetHomePosition>${this.tok}</tptz:SetHomePosition>`); }
 
+    /** comando auxiliar (luz, sirene, limpador...): o texto exatamente como a câmera declarou */
+    async sendAux(cmd: string) {
+        await this.p(`<tptz:SendAuxiliaryCommand>${this.tok}<tptz:AuxiliaryData>${esc(cmd)}</tptz:AuxiliaryData></tptz:SendAuxiliaryCommand>`);
+    }
+
+    /** relés (saídas) da câmera */
+    async relays(): Promise<{ token: string, mode: string }[]> {
+        const x = await soap(this.info.deviceUrl, '<tds:GetRelayOutputs/>', this.auth).catch(() => (this.info.ioUrl ? soap(this.info.ioUrl, '<tmd:GetRelayOutputs/>', this.auth) : ''));
+        return xmlTags(x, 'RelayOutputs').map(r => ({ token: xmlAttr(r.attrs, 'token') ?? '', mode: (xmlTag(r.body, 'Mode') ?? '').trim() })).filter(r => r.token);
+    }
+
+    /** liga/desliga um relé */
+    async setRelay(token: string, active: boolean) {
+        await soap(this.info.deviceUrl, `<tds:SetRelayOutputState><tds:RelayOutputToken>${esc(token)}</tds:RelayOutputToken><tds:LogicalState>${active ? 'active' : 'inactive'}</tds:LogicalState></tds:SetRelayOutputState>`, this.auth);
+    }
+
+    /** a câmera declara saída de áudio (alto-falante)? */
+    async hasAudioOutput(): Promise<boolean> {
+        const a = await soap(this.info.mediaUrl, '<trt:GetAudioOutputs/>', this.auth).catch(() => '');
+        if (xmlTags(a, 'AudioOutputs').length) return true;
+        const b = await soap(this.info.mediaUrl, '<trt:GetAudioOutputConfigurations/>', this.auth).catch(() => '');
+        return xmlTags(b, 'Configurations').length > 0;
+    }
+
     /** movimento curto de ida e volta: diz se a posição informada muda (se a câmera informa a posição de verdade) */
     async probePosition(): Promise<boolean> {
         const p0 = await this.position().catch(() => null);
@@ -219,5 +333,17 @@ export async function testOnvifPtz(t: OnvifTarget, move = true): Promise<PtzCaps
     } catch (e) {
         const err = e as OnvifError;
         return { ok: false, error: err.message, ptz: false, continuous: false, absolute: false, zoom: false, position: false, home: false, presets: 0, testedAt };
+    }
+}
+
+/** "Descobrir" recursos (luz, sirene, alto-falante). Nunca lança: o erro vai em `error`. Não mexe na câmera. */
+export async function discoverCameraFeatures(t: OnvifTarget): Promise<CameraFeatures> {
+    const testedAt = new Date().toISOString();
+    try {
+        const c = await OnvifPtz.connect(t, false);
+        const [relays, audioOutput] = await Promise.all([c.relays().catch(() => []), c.hasAudioOutput().catch(() => false)]);
+        return { ok: true, error: null, auxCommands: c.info.auxCommands, relays, audioOutput, testedAt };
+    } catch (e) {
+        return { ok: false, error: (e as Error).message, auxCommands: [], relays: [], audioOutput: false, testedAt };
     }
 }

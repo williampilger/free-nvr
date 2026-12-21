@@ -13,6 +13,8 @@
  * Enquanto o vídeo não começa, aparece a última foto da câmera (servida na hora: o recorder a mantém em disco).
  * O vídeo só começa no próximo quadro-chave da câmera (o go2rtc não guarda o anterior): em câmeras com quadro-chave
  * espaçado (Yoosee e outras baratas) isso leva segundos. Por isso a foto e, na tela da câmera, a imagem secundária.
+ * 2026.12.21 - Falar (talk): só WebRTC, com o microfone do aparelho indo para a câmera (o go2rtc manda pelo áudio de
+ *   volta do RTSP/ONVIF). Ligar/desligar reconecta o vídeo.
  */
 import { useEffect, useRef, useState } from 'react';
 import { MdVideocamOff } from 'react-icons/md';
@@ -55,11 +57,13 @@ type Props = {
     onState?: (s: LiveState) => void;
     /** sem o aviso "Conectando..." / "Sem imagem agora" (quem usa mostra o seu) */
     quiet?: boolean;
+    /** manda o microfone do aparelho para a câmera (só WebRTC) */
+    talk?: boolean;
 };
 
 export type LiveState = 'connecting' | 'playing' | 'failed';
 
-export default function LivePlayer({ stream, audio = false, muted = true, poster, cover, className = '', onVideo, onState, quiet }: Props) {
+export default function LivePlayer({ stream, audio = false, muted = true, poster, cover, className = '', onVideo, onState, quiet, talk = false }: Props) {
     const host = useRef<HTMLDivElement>(null);
     const el = useRef<(VideoRTC & HTMLElement) | null>(null);
     const [playing, setPlaying] = useState(false);
@@ -78,8 +82,8 @@ export default function LivePlayer({ stream, audio = false, muted = true, poster
         void ensureElement().then(() => {
             if (cancelled || !host.current) return;
             const v = document.createElement('nvr-video') as VideoRTC & HTMLElement;
-            v.mode = 'webrtc,mse,hls';
-            v.media = audio ? 'video,audio' : 'video';
+            v.mode = talk ? 'webrtc' : 'webrtc,mse,hls';
+            v.media = (audio ? 'video,audio' : 'video') + (talk ? ',microphone' : '');
             host.current.appendChild(v);
             v.src = new URL(urls.live(stream), location.href).toString();
             el.current = v;
@@ -99,7 +103,7 @@ export default function LivePlayer({ stream, audio = false, muted = true, poster
             el.current?.remove();
             el.current = null;
         };
-    }, [stream, audio]);
+    }, [stream, audio, talk]);
 
     useEffect(() => {
         const v = el.current?.video;

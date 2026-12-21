@@ -22,9 +22,10 @@
  * 2026.12.21 - Quedas: a linha do tempo mostra listrado quando a câmera ficou sem imagem ou o gravador parou, e o
  *   horário sem gravação dentro de uma queda diz isso (em vez de só "Sem gravação neste horário").
  * 2026.12.21 - PTZ: no ao vivo, joystick sobre o vídeo (PtzPad) para quem pode mover; botão para mostrar/esconder.
+ * 2026.12.21 - Ao vivo: Falar (microfone para a câmera), Luz e Sirene (ONVIF), quando a câmera tem.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
+import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdCampaign, MdForward10, MdLightbulb, MdLightbulbOutline, MdMic, MdMicOff, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type OutageInfo, type PtzInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
@@ -57,6 +58,8 @@ type Props = {
     admin?: boolean;
     /** mudou o PTZ (posição padrão, limites, seguir): quem usa recarrega a câmera */
     onPtzChange?: () => void;
+    /** botões de luz, sirene e falar */
+    extras?: { light: boolean, siren: boolean, talk: boolean };
 };
 
 /** situação do <video> da gravação */
@@ -74,8 +77,15 @@ const MEDIA_ERROR: Record<number, string> = {
     4: 'O navegador não consegue tocar este arquivo (formato não suportado).',
 };
 
-export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange, ptz = null, admin = false, onPtzChange }: Props) {
+export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange, ptz = null, admin = false, onPtzChange, extras }: Props) {
     const [showPtz, setShowPtz] = useState(true);
+    const [talking, setTalking] = useState(false);
+    const [lightOn, setLightOn] = useState(false);
+    const [sirenOn, setSirenOn] = useState(false);
+    const output = async (which: 'light' | 'siren', on: boolean) => {
+        const r = await API.output(cameraId, which, on);
+        if (r.success) (which === 'light' ? setLightOn : setSirenOn)(on);
+    };
     const desktop = useDesktop();
     const [manualBusy, setManualBusy] = useState(false);
     /** botão Gravar/Parar: parar já pede o arquivo do trecho para baixar (bandeja Exportações) */
@@ -289,7 +299,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
             {/* vídeo */}
             <div ref={box} className="relative aspect-video w-full overflow-hidden rounded-xl bg-stage md:max-h-[72vh]">
                 {live
-                    ? <LiveDual cameraId={cameraId} hasSub={hasSub} muted={muted} onVideo={v => { liveVideo.current = v; }} />
+                    ? <LiveDual cameraId={cameraId} hasSub={hasSub} muted={muted} talk={talking} onVideo={v => { liveVideo.current = v; }} />
                     : seg
                         ? <SegmentVideo key={seg.id} ref={video} src={urls.segment(seg.id)} softKey={`${cameraId}:${seg.quality}`} className="h-full w-full object-contain" muted={muted}
                             onSoft={setSoft}
@@ -363,6 +373,18 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     <button className={`ctl ${showPtz ? 'ctl-on' : ''}`} onClick={() => setShowPtz(v => !v)} aria-pressed={showPtz}
                         title={showPtz ? 'Esconder o joystick' : 'Mostrar o joystick (girar a câmera)'}><MdOpenWith /></button>
                 )}
+                {live && extras?.talk && (
+                    <button className={`ctl ${talking ? 'ctl-on' : ''}`} onClick={() => setTalking(t => !t)} aria-pressed={talking}
+                        title={talking ? 'Parar de falar' : 'Falar pela câmera (rede de casa ou VPN)'}>{talking ? <MdMic /> : <MdMicOff />}</button>
+                )}
+                {live && extras?.light && (
+                    <button className={`ctl ${lightOn ? 'ctl-on' : ''}`} onClick={() => void output('light', !lightOn)} aria-pressed={lightOn}
+                        title={lightOn ? 'Apagar a luz da câmera' : 'Acender a luz da câmera'}>{lightOn ? <MdLightbulb /> : <MdLightbulbOutline />}</button>
+                )}
+                {live && extras?.siren && (
+                    <button className={`ctl ${sirenOn ? 'ctl-on' : ''}`} onClick={() => void output('siren', !sirenOn)} aria-pressed={sirenOn}
+                        title={sirenOn ? 'Parar a sirene' : 'Tocar a sirene da câmera (até 1 min)'}><MdCampaign /></button>
+                )}
                 {allowLive && (
                     <button className={`btn ${manualSince ? 'btn-live' : ''}`} onClick={() => void toggleManual()} disabled={manualBusy}
                         title={manualSince ? 'Parar e preparar o arquivo para baixar' : 'Gravar agora (protegido da limpeza)'}>
@@ -417,13 +439,13 @@ function Overlay({ title, detail, icon, children }: { title: string, detail?: st
  * Ao vivo da tela da câmera: a imagem secundária (já conectada no servidor, aparece rápido) por baixo e a principal
  * por cima, invisível até começar a tocar. Quando a principal toca, a secundária é desligada (menos dados).
  */
-function LiveDual({ cameraId, hasSub, muted, onVideo }: { cameraId: number, hasSub: boolean, muted: boolean, onVideo: (v: HTMLVideoElement | null) => void }) {
+function LiveDual({ cameraId, hasSub, muted, talk, onVideo }: { cameraId: number, hasSub: boolean, muted: boolean, talk: boolean, onVideo: (v: HTMLVideoElement | null) => void }) {
     const [hd, setHd] = useState<LiveState>('connecting');
     const waitingHd = hasSub && hd !== 'playing';
     return (
         <div className="relative h-full w-full">
             {waitingHd && <LivePlayer stream={streamName(cameraId, true)} poster={urls.snapshot(cameraId, true)} className="absolute inset-0 h-full w-full" />}
-            <LivePlayer stream={streamName(cameraId)} audio muted={muted} poster={hasSub ? undefined : urls.snapshot(cameraId)} quiet={hasSub}
+            <LivePlayer stream={streamName(cameraId)} audio muted={muted} talk={talk} poster={hasSub ? undefined : urls.snapshot(cameraId)} quiet={hasSub}
                 className={`absolute inset-0 h-full w-full ${waitingHd ? 'opacity-0' : ''}`} onState={setHd} onVideo={onVideo} />
             {waitingHd && (
                 <span className="chip pointer-events-none absolute bottom-2 right-2 bg-overlay-strong text-[11px] text-ink-muted">

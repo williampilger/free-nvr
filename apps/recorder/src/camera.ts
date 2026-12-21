@@ -59,20 +59,23 @@
  * PTZ (2026.12.21): câmera que gira tem um PtzController (ptz.ts). Enquanto ela gira (joystick ou seguindo) e até a
  *   imagem assentar, os quadros não vão para o detector; depois, o fundo recomeça e os objetos parados são esquecidos
  *   (outra posição, outra cena). Seguindo, a IA olha mais vezes (ANALYSIS_TRACK_MS) e cada alvo vai para o controlador.
+ * ZONAS, AVISOS E ALARME (2026.12.21): "detectar só nas zonas" vira máscara do detector. Cada coisa identificada num
+ *   movimento (ou o movimento em si, sem IA / "outro") vai para o Notifier (notify.ts), que decide aviso ou alarme.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, recordingsDir, type OnvifTarget } from '@nvr/db';
-import { liveSnapshotRel, streamName, type DetectMode, type ObjectLabel, type PtzConfig, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
+import { liveSnapshotRel, streamName, zonesMask, type AlarmRules, type AlertRules, type CameraExtras, type DetectMode, type ObjectLabel, type PtzConfig, type Zone, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W, objectDetector, type Box } from './ai';
 import ENV, { go2rtcRtsp } from './env';
 import { fileDuration, lastLine, Supervised } from './ffmpeg';
 import LogSystem from './log';
 import { Judge, Stationary } from './judge';
-import { MotionDetector, type MotionChange } from './motion';
+import { MOTION_GRID, MotionDetector, type MotionChange } from './motion';
 import { MotionLogWriter, traceEntry } from './motionlog';
 import { DETECTION_STALL_MS, dbOutageStore, OutageTracker } from './outage';
+import { forgetAlarmMode, Notifier, type NotifyConfig, type NotifyState } from './notify';
 import { PtzController } from './ptz';
 import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
 import { coveredBy } from './timeline';
@@ -100,6 +103,13 @@ export type CamConfig = {
     /** PTZ ligado (e onde falar ONVIF com a câmera); null = câmera que não gira */
     ptz: PtzConfig | null;
     ptzTarget: OnvifTarget | null;
+    zones: Zone[];
+    motionInZonesOnly: boolean;
+    alerts: AlertRules | null;
+    alarm: AlarmRules | null;
+    extras: CameraExtras | null;
+    /** JSON do formulário (ConnectionValues): host/usuário/senha para o ONVIF */
+    connection: string | null;
 };
 
 /** degraded: funcionando com a imagem de reserva (a mensagem diz qual e desde quando) */
@@ -148,6 +158,10 @@ type Candidate = {
     /** análise em andamento (o fim do movimento espera por ela) */
     inflight: Promise<void> | null;
     nextAt: number;
+    /** aviso/alarme já mandados neste movimento */
+    notified: NotifyState;
+    /** última área que mexeu (para zona do "outro" / sem IA) */
+    motionBox: Box | null;
 };
 
 /** depois de identificado, máximo de análises por movimento (só procura um rótulo mais importante) */
@@ -219,6 +233,8 @@ export class CameraWorker {
     private stationary = new Stationary();
     /** câmera que gira */
     private ptz: PtzController | null = null;
+    /** avisos e alarme */
+    private notifier: Notifier | null = null;
     /** quadros que não foram para o detector (câmera girando): quando voltar, o fundo recomeça */
     private ptzPaused = false;
     /** trocas seguidas do olheiro sem receber quadro (espera cada vez maior) */
@@ -289,6 +305,11 @@ export class CameraWorker {
             this.detector = mk ? new MotionDetector(cfg.motionSensitivity, cfg.postSeconds * 1000) : null;
             this.detFrameAt = Date.now();
         }
+        this.detector?.setMask(cfg.motionInZonesOnly && cfg.zones.length ? zonesMask(cfg.zones, MOTION_GRID.w, MOTION_GRID.h) : null);
+        const nc: NotifyConfig = { name: cfg.name, zones: cfg.zones, alerts: cfg.alerts, alarm: cfg.alarm, extras: cfg.extras, camera: { id: cfg.id, connection: cfg.connection, sourceMain: cfg.sourceMain } };
+        forgetAlarmMode();
+        if (this.notifier) this.notifier.update(nc);
+        else this.notifier = new Notifier(this.id, nc);
         if (first || wk !== this.keys.watch) {
             this.keys.watch = wk;
             this.startWatcher(watchPreferred(cfg));
@@ -607,6 +628,7 @@ export class CameraWorker {
                 this.stationary = new Stationary();
             }
             const ch = this.detector?.push(frame, this.lastFrameAt);
+            if (this.cand && this.detector?.box) this.cand.motionBox = this.detector.box;
             // seguir sem IA ("qualquer movimento"): a área que mexeu
             if (this.ptz?.tracking && this.detector?.isActive && this.detector.box) void this.ptz.track('motion', this.detector.box, this.lastFrameAt);
             if (this.motionLog && this.detector?.trace) this.motionLog.add(traceEntry(this.detector.trace));
@@ -619,13 +641,15 @@ export class CameraWorker {
     private async startMotion(ch: Extract<MotionChange, { type: 'start' }>) {
         const startAt = new Date(ch.at - 2000 / ENV.MOTION_FPS);
         const judge = new Judge(this.cfg.detectLabels, this.aiOn());
-        const c: Candidate = { judge, startAt, eventId: null, creating: null, inflight: null, nextAt: 0 };
+        const c: Candidate = { judge, startAt, eventId: null, creating: null, inflight: null, nextAt: 0, notified: { alerted: false, alarmed: false }, motionBox: ch.box };
         this.cand = c;
         // grava JÁ (a IA decide depois se fica): no modo standard a principal é chamada agora
         this.status.motion = true;
         void this.control();
         LogSystem.debug(261214120107, `movimento (${(ch.score * 100).toFixed(1)}% da imagem)`, { cameraId: this.id });
         if (judge.earlyEvent) await this.ensureEvent(c, null, this.lastFrame, ch.score);
+        // sem IA (modo simples ou IA fora): o próprio movimento já é o "outro"
+        if (!judge.aiOn) void this.notifier?.seen(c.notified, 'other', ch.box, c.startAt, c.eventId);
         this.analyze();
     }
 
@@ -655,6 +679,7 @@ export class CameraWorker {
                 LogSystem.debug(261219090104, `identificado: ${better.label} (${(better.score * 100).toFixed(0)}%)`, { cameraId: this.id });
                 if (c.eventId === null) await this.ensureEvent(c, better, frame, 0);
                 else await this.labelEvent(c, better, frame);
+                void this.notifier?.seen(c.notified, better.label, better.box, c.startAt, c.eventId);
             }
         })().catch(e => {
             LogSystem.warn(261219090105, `análise do movimento: ${(e as Error).message}`, { cameraId: this.id });
@@ -733,6 +758,8 @@ export class CameraWorker {
                 // a caixa fica a que foi gravada com a foto (mesmo quadro)
                 data: { endAt, score: ch.score, label: v.label, labels: Object.keys(v.labels).length ? JSON.stringify(v.labels) : null },
             });
+            // "outro" (a IA não identificou nada, mas o movimento ficou): avisa agora, pela área que mexeu
+            if (v.label === 'other' && c.judge.aiOn) void this.notifier?.seen(c.notified, 'other', c.motionBox, c.startAt, c.eventId);
             // trechos já no índice que encostam no movimento (com a margem) ficam marcados
             await prisma.segment.updateMany({
                 where: { cameraId: this.id, startAt: { lte: new Date(endAt.getTime() + this.cfg.postSeconds * 1000) }, endAt: { gte: new Date(c.startAt.getTime() - this.cfg.preSeconds * 1000) } },

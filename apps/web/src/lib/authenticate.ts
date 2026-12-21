@@ -3,6 +3,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Autenticação (sessão opaca) e wrapper das rotas - base: webcast
+ * 2026.12.21 - Sessão encerrada apaga a inscrição de push do aparelho (para de receber avisos)
  *
  * SESSÃO (= um aparelho):
  *  - Token aleatório (32 bytes) no cookie httpOnly `NVRSID` (SameSite=Lax). No banco, só o sha256.
@@ -84,14 +85,19 @@ export function clearSessionCookie(req: NextRequest, res: NextResponse) {
 
 export async function revokeSession(token: string) {
     const tokenHash = sha256(token);
+    const s = await prisma.userSession.findUnique({ where: { tokenHash }, select: { id: true } });
     await prisma.userSession.updateMany({ where: { tokenHash, revokedAt: null }, data: { revokedAt: new Date() } });
+    // aparelho que saiu para de receber avisos
+    if (s) await prisma.pushSubscription.deleteMany({ where: { sessionId: s.id } });
     authCache.delete(tokenHash);
 }
 
 /** Encerra sessões do usuário: uma (`onlyId`), ou todas menos `keepId` */
 export async function revokeSessions(userId: number, opts: { onlyId?: number, keepId?: number }): Promise<number> {
     const where = { userId, revokedAt: null, id: opts.onlyId ?? (opts.keepId ? { not: opts.keepId } : undefined) };
+    const ids = (await prisma.userSession.findMany({ where, select: { id: true } })).map(s => s.id);
     const r = await prisma.userSession.updateMany({ where, data: { revokedAt: new Date() } });
+    if (ids.length) await prisma.pushSubscription.deleteMany({ where: { sessionId: { in: ids } } });
     invalidateAuth(i => i.user.id === userId);
     return r.count;
 }

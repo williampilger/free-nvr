@@ -5,10 +5,11 @@
  * 2026.12.19 - Detector de movimento: cenas sintéticas com os casos que davam errado (luz, exposição, carro grande)
  * 2026.12.20 - Imagem travando: quadros repetidos, travada com folhas, quadro estragado
  * 2026.12.21 - Troca da imagem lida (secundária <-> principal) depois de quadros estragados, e rebase()
+ * 2026.12.21 - Máscara das zonas: movimento fora não dispara, dentro sim
  */
 import { describe, expect, it } from 'vitest';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W } from '../src/ai';
-import { MotionDetector, thresholds, type MotionChange } from '../src/motion';
+import { MOTION_GRID, MotionDetector, thresholds, type MotionChange } from '../src/motion';
 
 /** gerador determinístico */
 function rng(seed: number) {
@@ -211,6 +212,20 @@ describe('MotionDetector', () => {
         expect(run(det, Array.from({ length: 20 }, () => frame(other, r)), t1)).toEqual([]);
         const person = Array.from({ length: 10 }, (_, i) => frame(other, r, { objs: [{ x: 300 + i * 8, y: 150, w: 40, h: 90, color: [40, 160, 40] }] }));
         expect(run(det, person, t1 + 20 * 250)[0]?.type).toBe('start');
+    });
+
+    it('máscara (zonas): pessoa fora das zonas não dispara; dentro, dispara', () => {
+        const r = rng(31);
+        const det = new MotionDetector(50, 1000);
+        // zona: metade direita da imagem
+        const mask = new Uint8Array(MOTION_GRID.w * MOTION_GRID.h).map((_, i) => (i % MOTION_GRID.w >= MOTION_GRID.w / 2 ? 1 : 0));
+        det.setMask(mask);
+        run(det, warm(r, 30));
+        const left = Array.from({ length: 10 }, (_, i) => frame(bg, r, { objs: [{ x: 60 + i * 6, y: 150, w: 50, h: 110, color: [40, 160, 40] }] }));
+        expect(run(det, left, 30 * 250)).toEqual([]);
+        run(det, Array.from({ length: 30 }, () => frame(bg, r)), 40 * 250);
+        const right = Array.from({ length: 10 }, (_, i) => frame(bg, r, { objs: [{ x: 420 + i * 6, y: 150, w: 50, h: 110, color: [40, 160, 40] }] }));
+        expect(run(det, right, 70 * 250)[0]?.type).toBe('start');
     });
 
     it('câmera que reclama sempre: os avisos passam a ser ignorados (não fica sem detecção)', () => {

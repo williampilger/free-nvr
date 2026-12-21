@@ -3,6 +3,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Configuração do Next.js (base: webcast)
+ * 2026.12.21 - Microfone liberado para o próprio site (falar pela câmera)
  *  - `output: 'standalone'`: a imagem Docker leva só o necessário. Na frente dele fica o gateway.mjs (ao vivo).
  *  - Header `X-NVR-App` em toda resposta: o front reconhece o que veio mesmo do servidor (a página de erro de um
  *    túnel/proxy no caminho não tem o header e conta como "servidor fora do ar")
@@ -31,7 +32,7 @@ const SECURITY_HEADERS = [
     { key: 'X-Content-Type-Options', value: 'nosniff' },
     { key: 'Referrer-Policy', value: 'same-origin' },
     { key: 'X-Frame-Options', value: 'DENY' },
-    { key: 'Permissions-Policy', value: 'camera=(), microphone=(), fullscreen=(self), picture-in-picture=(self), screen-wake-lock=(self), geolocation=(), payment=(), usb=(), interest-cohort=()' },
+    { key: 'Permissions-Policy', value: 'camera=(), microphone=(self), fullscreen=(self), picture-in-picture=(self), screen-wake-lock=(self), geolocation=(), payment=(), usb=(), interest-cohort=()' },
 ];
 
 const nextConfig: NextConfig = {
