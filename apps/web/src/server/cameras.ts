@@ -4,10 +4,11 @@
  *
  * 2026.12.14 - Câmeras: listagem (com a situação vinda do recorder), cadastro e remoção
  * Toda mudança chama bumpConfigRev(): o recorder aplica em ~2 s (go2rtc + gravação).
+ * 2026.12.21 - PTZ: a configuração vai na câmera (JSON); a lista diz o que cada usuário pode fazer com ela
  */
 import 'server-only';
 import { bumpConfigRev, prisma, type Camera, type CameraStatus } from '@nvr/db';
-import { parseDetectLabels, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraStatusInfo, type ConnectionValues } from '@nvr/shared';
+import { parseDetectLabels, parsePtzConfig, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraStatusInfo, type ConnectionValues, type PtzCaps, type PtzInfo } from '@nvr/shared';
 import { canSee, type AuthInfo } from '@/lib/authenticate';
 import { NotFoundError } from '@/lib/errors';
 
@@ -31,7 +32,23 @@ export function statusInfo(c: Pick<Camera, 'enabled'>, s: CameraStatus | null): 
 /** gravação manual aberta (no máximo uma por câmera) */
 const MANUAL_OPEN = { where: { type: 'manual' as const, endAt: null }, select: { startAt: true }, take: 1 };
 
-const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: Date }[] }): CameraInfo => ({
+/** resumo do PTZ para quem vê (null = sem PTZ ou desligado) */
+function ptzInfo(c: Pick<Camera, 'ptz'> & { PtzState?: { caps: string | null } | null }, admin: boolean): PtzInfo | null {
+    const p = parsePtzConfig(c.ptz);
+    if (!p?.enabled) return null;
+    const lim = p.limits;
+    let zoom = false;
+    try { zoom = !!c.PtzState?.caps && (JSON.parse(c.PtzState.caps) as PtzCaps).zoom; } catch { zoom = false; }
+    return {
+        canMove: admin || p.viewersCanMove,
+        zoom,
+        tracking: p.track.enabled,
+        hasHome: !!p.home,
+        hasLimits: !!lim && [lim.panMin, lim.panMax, lim.tiltMin, lim.tiltMax].some(v => v !== null),
+    };
+}
+
+const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: Date }[], PtzState?: { caps: string | null } | null }, admin: boolean): CameraInfo => ({
     id: c.id,
     name: c.name,
     enabled: c.enabled,
@@ -41,11 +58,12 @@ const toInfo = (c: Camera & { Status: CameraStatus | null, Events?: { startAt: D
     hasSub: !!c.sourceSub,
     status: statusInfo(c, c.Status),
     manualSince: c.Events?.[0]?.startAt.toISOString() ?? null,
+    ptz: ptzInfo(c, admin),
 });
 
 export async function listCameras(auth: AuthInfo): Promise<CameraInfo[]> {
-    const rows = await prisma.camera.findMany({ where: { deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
-    return rows.filter(c => canSee(auth, c.id)).map(toInfo);
+    const rows = await prisma.camera.findMany({ where: { deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN, PtzState: { select: { caps: true } } }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
+    return rows.filter(c => canSee(auth, c.id)).map(c => toInfo(c, auth.user.role === 'admin'));
 }
 
 /** câmera que o usuário pode ver (senão 404, sem revelar que existe) */
@@ -56,12 +74,12 @@ export async function getVisibleCamera(auth: AuthInfo, id: number) {
 }
 
 export async function getCameraDetail(id: number): Promise<CameraDetail> {
-    const c = await prisma.camera.findFirst({ where: { id, deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN } });
+    const c = await prisma.camera.findFirst({ where: { id, deletedAt: null }, include: { Status: true, Events: MANUAL_OPEN, PtzState: { select: { caps: true } } } });
     if (!c) throw new NotFoundError('Câmera não encontrada', 261214180102);
     let connection: ConnectionValues | null = null;
     try { connection = c.connection ? (JSON.parse(c.connection) as ConnectionValues) : null; } catch { connection = null; }
     return {
-        ...toInfo(c),
+        ...toInfo(c, true),
         sourceMain: c.sourceMain,
         sourceSub: c.sourceSub,
         connection,
@@ -75,6 +93,7 @@ export async function getCameraDetail(id: number): Promise<CameraDetail> {
         motionDebug: c.motionDebug,
         preSeconds: c.preSeconds,
         postSeconds: c.postSeconds,
+        ptzConfig: parsePtzConfig(c.ptz),
     };
 }
 
@@ -97,6 +116,7 @@ const toData = (d: CameraSaveData) => ({
     motionDebug: d.motionDebug,
     preSeconds: d.preSeconds,
     postSeconds: d.postSeconds,
+    ptz: d.ptz ? JSON.stringify(d.ptz) : null,
 });
 
 export async function createCamera(d: CameraSaveData) {

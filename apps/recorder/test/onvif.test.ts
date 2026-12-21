@@ -1,0 +1,118 @@
+/**
+ * Authenty AE - Bom Princípio-RS  |  github.com/authentyAE
+ * by: will.i.am                   |  github.com/williampilger
+ *
+ * 2026.12.21 - Cliente ONVIF do PTZ (packages/db/src/onvif.ts) contra uma câmera falsa: senha (digest com o relógio
+ *   da câmera), endereços informados com IP interno, perfil com PTZ, mover/parar/posição, erros em linguagem de gente
+ */
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { OnvifPtz, testOnvifPtz, xmlAttr, xmlTag, xmlTags } from '../../../packages/db/src/onvif';
+
+const PASS = 's3nh@!';
+/** relógio da câmera 1 h atrasado */
+const CAM_OFFSET = -3_600_000;
+const calls: string[] = [];
+let moves: { x: number, y: number }[] = [];
+let pos = { x: 0.1, y: -0.2 };
+let server: http.Server;
+let port = 0;
+
+function authOk(body: string) {
+    const nonce = xmlTag(body, 'Nonce'), created = xmlTag(body, 'Created'), digest = xmlTag(body, 'Password');
+    if (!nonce || !created || !digest) return false;
+    const want = crypto.createHash('sha1').update(Buffer.concat([Buffer.from(nonce, 'base64'), Buffer.from(created), Buffer.from(PASS)])).digest('base64');
+    // carimbo no relógio da câmera (tolerância de 30 s)
+    return want === digest && Math.abs(new Date(created).getTime() - (Date.now() + CAM_OFFSET)) < 30_000;
+}
+
+const env = (b: string) => `<?xml version="1.0"?><SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"><SOAP-ENV:Body>${b}</SOAP-ENV:Body></SOAP-ENV:Envelope>`;
+const fault = (sub: string, text: string) => env(`<SOAP-ENV:Fault><SOAP-ENV:Code><SOAP-ENV:Value>SOAP-ENV:Sender</SOAP-ENV:Value><SOAP-ENV:Subcode><SOAP-ENV:Value>${sub}</SOAP-ENV:Value></SOAP-ENV:Subcode></SOAP-ENV:Code><SOAP-ENV:Reason><SOAP-ENV:Text xml:lang="en">${text}</SOAP-ENV:Text></SOAP-ENV:Reason></SOAP-ENV:Fault>`);
+
+beforeAll(async () => {
+    server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', c => { body += c; });
+        req.on('end', () => {
+            const op = /<s:Body><(?:\w+:)?(\w+)/.exec(body)?.[1] ?? '?';
+            calls.push(`${req.url} ${op}`);
+            const send = (xml: string, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/soap+xml' }); res.end(xml); };
+            if (op === 'GetSystemDateAndTime') {
+                const d = new Date(Date.now() + CAM_OFFSET);
+                return send(env(`<tds:GetSystemDateAndTimeResponse xmlns:tds="x"><tds:SystemDateAndTime><tt:UTCDateTime><tt:Time><tt:Hour>${d.getUTCHours()}</tt:Hour><tt:Minute>${d.getUTCMinutes()}</tt:Minute><tt:Second>${d.getUTCSeconds()}</tt:Second></tt:Time><tt:Date><tt:Year>${d.getUTCFullYear()}</tt:Year><tt:Month>${d.getUTCMonth() + 1}</tt:Month><tt:Day>${d.getUTCDate()}</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>`));
+            }
+            if (!authOk(body)) return send(fault('ter:NotAuthorized', 'Sender not authorized'), 400);
+            switch (op) {
+                case 'GetCapabilities':
+                    // IP interno de outra rede: o cliente tem que usar o host/porta que funcionam
+                    return send(env('<tds:GetCapabilitiesResponse xmlns:tds="x"><tds:Capabilities><tt:Media><tt:XAddr>http://10.9.9.9:5000/onvif/Media</tt:XAddr></tt:Media><tt:PTZ><tt:XAddr>http://10.9.9.9:5000/onvif/PTZ</tt:XAddr></tt:PTZ></tds:Capabilities></tds:GetCapabilitiesResponse>'));
+                case 'GetProfiles':
+                    return send(env('<trt:GetProfilesResponse xmlns:trt="x"><trt:Profiles token="P0" fixed="true"><tt:Name>main</tt:Name></trt:Profiles><trt:Profiles token="P1"><tt:Name>ptz</tt:Name><tt:PTZConfiguration token="ptz0"/></trt:Profiles></trt:GetProfilesResponse>'));
+                case 'GetNodes':
+                    return send(env('<tptz:GetNodesResponse xmlns:tptz="x"><tptz:PTZNode token="n0"><tt:SupportedPTZSpaces><tt:ContinuousPanTiltVelocitySpace/><tt:AbsolutePanTiltPositionSpace/></tt:SupportedPTZSpaces><tt:MaximumNumberOfPresets>8</tt:MaximumNumberOfPresets><tt:HomeSupported>true</tt:HomeSupported></tptz:PTZNode></tptz:GetNodesResponse>'));
+                case 'ContinuousMove': {
+                    if (xmlTag(body, 'ProfileToken') !== 'P1') return send(fault('ter:NoProfile', 'no profile'), 400);
+                    const pt = xmlTags(body, 'PanTilt')[0];
+                    const v = { x: Number(xmlAttr(pt.attrs, 'x')), y: Number(xmlAttr(pt.attrs, 'y')) };
+                    moves.push(v);
+                    pos = { x: pos.x + v.x * 0.1, y: pos.y + v.y * 0.1 };
+                    return send(env('<tptz:ContinuousMoveResponse xmlns:tptz="x"/>'));
+                }
+                case 'Stop': return send(env('<tptz:StopResponse xmlns:tptz="x"/>'));
+                case 'GetStatus':
+                    return send(env(`<tptz:GetStatusResponse xmlns:tptz="x"><tptz:PTZStatus><tt:Position><tt:PanTilt x="${pos.x}" y="${pos.y}" space="x"/><tt:Zoom x="0"/></tt:Position></tptz:PTZStatus></tptz:GetStatusResponse>`));
+                case 'GotoHomePosition': return send(fault('ter:ActionNotSupported', 'Not supported'), 400);
+                default: return send(fault('ter:ActionNotSupported', op), 400);
+            }
+        });
+    });
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
+    port = (server.address() as AddressInfo).port;
+});
+afterAll(() => { server.close(); });
+
+describe('ONVIF PTZ', () => {
+    it('conecta: relógio da câmera, endereço corrigido, perfil com PTZ, o que suporta', async () => {
+        calls.length = 0;
+        const c = await OnvifPtz.connect({ host: '127.0.0.1', port, user: 'admin', password: PASS });
+        expect(c.info).toMatchObject({ profileToken: 'P1', continuous: true, absolute: true, zoom: false, home: true, maxPresets: 8 });
+        expect(c.info.ptzUrl).toBe(`http://127.0.0.1:${port}/onvif/PTZ`);
+        expect(calls).toContain('/onvif/Media GetProfiles');
+    });
+
+    it('mover, parar e posição', async () => {
+        moves = [];
+        const c = await OnvifPtz.connect({ host: '127.0.0.1', port, user: 'admin', password: PASS });
+        await c.continuousMove(0.5, -0.25);
+        await c.stop();
+        expect(moves).toEqual([{ x: 0.5, y: -0.25 }]);
+        const p = await c.position();
+        expect(p?.pan).toBeCloseTo(pos.x);
+        expect(p?.tilt).toBeCloseTo(pos.y);
+    });
+
+    it('senha errada: mensagem clara, sem a senha', async () => {
+        const err = await OnvifPtz.connect({ host: '127.0.0.1', port, user: 'admin', password: 'errada' }).catch(e => e as Error);
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toMatch(/senha/i);
+        expect((err as Error).message).not.toContain('errada');
+    });
+
+    it('comando que a câmera não tem: avisa que não suporta', async () => {
+        const c = await OnvifPtz.connect({ host: '127.0.0.1', port, user: 'admin', password: PASS });
+        await expect(c.gotoHome()).rejects.toThrow(/não suporta/);
+    });
+
+    it('teste completo: gira ida e volta e vê que a posição muda (informa a posição)', async () => {
+        const caps = await testOnvifPtz({ host: '127.0.0.1', port, user: 'admin', password: PASS });
+        expect(caps).toMatchObject({ ok: true, position: true, continuous: true });
+    }, 10_000);
+
+    it('câmera fora do ar: erro de rede, sem lançar no teste', async () => {
+        const caps = await testOnvifPtz({ host: '127.0.0.1', port: 1, user: 'admin', password: PASS }, false);
+        expect(caps.ok).toBe(false);
+        expect(caps.error).toMatch(/conexão|respondeu/);
+    });
+});

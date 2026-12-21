@@ -11,17 +11,20 @@
  *  3. "Testar" mostra a foto da câmera (principal e secundária) antes de salvar.
  * Quem sabe o que quer: "Endereço manual" (RTSP/HTTP) ou "Avançado" (qualquer fonte do go2rtc), e os endereços
  * gerados podem ser editados à mão em "Endereços".
+ * 2026.12.21 - PTZ (câmera que gira): ligar, testar pelo ONVIF, velocidade, travas, volta automática, seguir movimento.
+ *   A posição padrão e os limites se marcam no ao vivo, levando a câmera até lá com o joystick.
  */
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
-import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdSave } from 'react-icons/md';
+import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdOpenWith, MdSave } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import {
     DETECT_MODE_HINT, DETECT_MODE_LABEL, DETECT_MODES, OBJECT_LABEL_NAME, OBJECT_LABELS,
     CAMERA_PRESETS, STREAM_MODE_HINT, STREAM_MODE_LABEL, STREAM_MODES, PRESET_FIELD_LABEL, RECORD_MODE_LABEL, RECORD_MODES, RTSP_TRANSPORT_LABEL, RTSP_TRANSPORTS, TRANSCODE_LABEL, TRANSCODES,
     TRANSPORT_FIELD_LABEL, buildSources, presetByKey, presetUsesRtsp, redactUrl, transportOf, withRtspTransport,
-    type CameraSaveData, type RtspTransport, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
+    PTZ_DEFAULTS, PTZ_LIMIT_LABEL, PTZ_LIMIT_SIDES, PTZ_TRACK_TARGET_LABEL, PTZ_TRACK_TARGETS, defaultOnvifPort,
+    type CameraSaveData, type PtzCaps, type PtzConfig, type RtspTransport, type CameraTestResult, type ConnectionValues, type DiscoveredDevice, type PresetField, type StreamTestResult,
 } from '@nvr/shared';
 import API from '@/api';
 import { OBJECT_ICON } from '@/components/ObjectLabel';
@@ -30,6 +33,7 @@ import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, S
 const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connection'> = {
     name: '', enabled: true, recordMode: 'continuous', recordAudio: true, transcode: 'copy', streamMode: 'standard', retentionDays: null,
     motionEnabled: true, motionSensitivity: 50, detectLabels: [...OBJECT_LABELS], detectMode: 'ai', motionDebug: false, preSeconds: 5, postSeconds: 10,
+    ptz: null,
 };
 
 const withDefaults = (key: string, base: Partial<ConnectionValues> = {}): ConnectionValues => {
@@ -60,7 +64,7 @@ export default function CameraEditView({ id }: { id: number | null }) {
         void API.cameras.get(id).then(r => {
             if (!r.success) { router.replace('/config/cameras'); return; }
             const c = r.data.camera;
-            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, detectMode: c.detectMode, motionDebug: c.motionDebug, preSeconds: c.preSeconds, postSeconds: c.postSeconds });
+            setForm({ name: c.name, enabled: c.enabled, recordMode: c.recordMode, recordAudio: c.recordAudio, transcode: c.transcode, streamMode: c.streamMode, retentionDays: c.retentionDays, motionEnabled: c.motionEnabled, motionSensitivity: c.motionSensitivity, detectLabels: c.detectLabels, detectMode: c.detectMode, motionDebug: c.motionDebug, preSeconds: c.preSeconds, postSeconds: c.postSeconds, ptz: c.ptzConfig });
             const cv = c.connection ? withDefaults(c.connection.preset, c.connection) : withDefaults('custom', { url: c.sourceMain, subUrl: c.sourceSub ?? '' });
             setConn(cv);
             const built = buildSources(cv);
@@ -311,6 +315,8 @@ export default function CameraEditView({ id }: { id: number | null }) {
                     )}
                 </Card>
 
+                <PtzCard id={id} ptz={form.ptz} setPtz={ptz => setF({ ptz })} conn={conn} mainSource={sources.main} />
+
                 <div className="flex flex-wrap items-center gap-2">
                     <button className="btn btn-primary btn-lg" onClick={() => void save()} disabled={saving}><MdSave /> {saving ? 'Salvando...' : 'Salvar'}</button>
                     {id && <button className="btn btn-danger ml-auto" onClick={() => setRemoveOpen(true)}><MdDelete /> Remover câmera</button>}
@@ -399,3 +405,129 @@ function ScanModal({ open, onClose, onPick }: { open: boolean, onClose: () => vo
 
 /** a fonte manda H.265/HEVC (pelos codecs do teste) */
 const isHevc = (r: StreamTestResult) => r.codecs.some(c => /h\.?265|hevc/i.test(c));
+
+/** host/usuário/senha para o ONVIF: do formulário, ou da URL da fonte (endereço manual) */
+function onvifLogin(conn: ConnectionValues, main: string) {
+    let host = conn.host?.trim() ?? '', user = conn.preset === 'yoosee' ? 'admin' : conn.user ?? '', password = conn.password ?? '';
+    if (!host) {
+        try {
+            const u = new URL(main.replace(/^[a-z0-9+]+:/i, 'http:'));
+            host = u.hostname.replace(/^\[|\]$/g, '');
+            user ||= decodeURIComponent(u.username);
+            password ||= decodeURIComponent(u.password);
+        } catch { /* fonte sem URL */ }
+    }
+    return { host, user, password };
+}
+
+/** 5. PTZ: liga, testa e ajusta (posição padrão e limites são marcados no ao vivo) */
+function PtzCard({ id, ptz, setPtz, conn, mainSource }: { id: number | null, ptz: PtzConfig | null, setPtz: (p: PtzConfig) => void, conn: ConnectionValues, mainSource: string }) {
+    const [caps, setCaps] = useState<PtzCaps | null>(null);
+    const [testing, setTesting] = useState(false);
+    const on = !!ptz?.enabled;
+    const p = ptz ?? PTZ_DEFAULTS;
+    const set = (x: Partial<PtzConfig>) => setPtz({ ...p, ...x });
+
+    // câmera já com PTZ: mostra o que o último teste descobriu
+    useEffect(() => {
+        if (!id || !on) return;
+        void API.ptz.state(id).then(r => { if (r.success && r.data.state.caps) setCaps(c => c ?? r.data.state.caps); });
+    }, [id, on]);
+
+    const toggle = (v: boolean) => {
+        if (!v) { set({ enabled: false }); return; }
+        setPtz({ ...p, enabled: true, port: ptz ? p.port : defaultOnvifPort(conn.preset, conn.port) });
+    };
+
+    const runTest = async () => {
+        const login = onvifLogin(conn, mainSource);
+        if (!login.host) { toast.error('Informe o IP da câmera'); return; }
+        setTesting(true);
+        const r = await API.ptz.test({ ...login, port: p.port, cameraId: id });
+        setTesting(false);
+        if (!r.success) return;
+        setCaps(r.data.caps);
+        if (r.data.caps.ok) toast.success('A câmera respondeu pelo ONVIF');
+    };
+
+    const lim = p.limits;
+    const limits = lim ? PTZ_LIMIT_SIDES.filter(k => lim[k] !== null).map(k => PTZ_LIMIT_LABEL[k]) : [];
+    return (
+        <Card title="5. Câmera que gira (PTZ)">
+            <Checkbox checked={on} onChange={toggle} label="Controlar o movimento da câmera"
+                hint="Joystick no ao vivo, posição padrão, limites e seguir movimento. Pelo ONVIF: a câmera precisa ter o ONVIF ligado (no app dela)." />
+            {on && (
+                <div className="mt-3 flex flex-col gap-3">
+                    <div className="grid gap-3 sm:grid-cols-3">
+                        <Field label="Porta do ONVIF" hint="Yoosee: 5000. A maioria: 80 (ou 8000, 8080, 8899)"><NumberInput value={p.port} onChange={v => set({ port: v ?? 80 })} min={1} max={65535} /></Field>
+                        <div className="flex items-end sm:col-span-2">
+                            <button className="btn" onClick={() => void runTest()} disabled={testing} title="Conecta pelo ONVIF e gira a câmera um pouco, ida e volta">
+                                <MdOpenWith /> {testing ? 'Testando (a câmera vai girar um pouco)...' : 'Testar PTZ'}
+                            </button>
+                        </div>
+                    </div>
+                    {caps && <PtzCapsBox caps={caps} />}
+                    <Field label={`Velocidade: ${Math.round(p.speed * 100)}%`} hint="Do joystick no máximo e do seguir movimento. Câmera barata costuma ter uma velocidade só.">
+                        <input type="range" min={10} max={100} value={Math.round(p.speed * 100)} onChange={e => set({ speed: Number(e.target.value) / 100 })} className="w-full accent-accent" />
+                    </Field>
+                    <div className="grid gap-x-4 sm:grid-cols-2">
+                        <Checkbox checked={p.lockPan} onChange={v => set({ lockPan: v })} label="Travar o giro para os lados" hint="Nunca gira na horizontal" />
+                        <Checkbox checked={p.lockTilt} onChange={v => set({ lockTilt: v })} label="Travar o giro para cima/baixo" hint="Nunca gira na vertical" />
+                        <Checkbox checked={p.invertPan} onChange={v => set({ invertPan: v })} label="Inverter esquerda/direita" hint="Câmera instalada de cabeça para baixo ou que gira ao contrário" />
+                        <Checkbox checked={p.invertTilt} onChange={v => set({ invertTilt: v })} label="Inverter cima/baixo" />
+                        <Checkbox checked={p.viewersCanMove} onChange={v => set({ viewersCanMove: v })} label="Quem não é administrador também pode mover" />
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="Voltar para a posição padrão depois de (segundos parada)" hint="0 = não volta sozinha. Conta desde o último movimento (joystick ou seguindo).">
+                            <NumberInput value={p.returnAfterSeconds} onChange={v => set({ returnAfterSeconds: v ?? 0 })} min={0} max={3600} />
+                        </Field>
+                        {!caps?.position && (
+                            <Field label="Tempo para girar de um extremo ao outro (s)" hint="A câmera não informa onde está: a posição é estimada pelo tempo de giro. Ajuste se a volta para a posição padrão errar sempre para o mesmo lado.">
+                                <NumberInput value={p.travelSeconds} onChange={v => set({ travelSeconds: v ?? 20 })} min={2} max={300} />
+                            </Field>
+                        )}
+                    </div>
+                    <div className="rounded-lg border border-line bg-surface-alt p-3 text-[13px]">
+                        <div><b>Posição padrão:</b> {p.home ? 'marcada' : 'não marcada'} · <b>Limites:</b> {limits.length ? limits.join(', ') : 'nenhum'}</div>
+                        <div className="mt-0.5 text-ink-faint">Marque no ao vivo: leve a câmera até o ponto com o joystick e use “Posição padrão aqui” ou “Limite aqui”.</div>
+                        {(p.home || limits.length > 0) && <button className="btn btn-ghost btn-xs mt-1" onClick={() => set({ home: null, limits: null })}>Esquecer posição padrão e limites</button>}
+                    </div>
+                    <div className="panel bg-surface-alt p-3">
+                        <Checkbox checked={p.track.enabled} onChange={v => set({ track: { ...p.track, enabled: v } })} label="Seguir movimento"
+                            hint="Quando a IA vê o que está marcado abaixo, a câmera gira em passos curtos para manter no meio da imagem (respeita travas e limites). Enquanto gira, a detecção pausa. Ninguém usando o joystick." />
+                        {p.track.enabled && (
+                            <div className="mt-2 flex flex-col gap-3">
+                                <div className="flex flex-wrap gap-1.5" role="group" aria-label="O que seguir">
+                                    {PTZ_TRACK_TARGETS.map(t => {
+                                        const sel = p.track.targets.includes(t);
+                                        return (
+                                            <button key={t} type="button" aria-pressed={sel} className={`btn ${sel ? 'btn-primary' : ''}`} disabled={sel && p.track.targets.length === 1}
+                                                onClick={() => set({ track: { ...p.track, targets: sel ? p.track.targets.filter(x => x !== t) : PTZ_TRACK_TARGETS.filter(x => x === t || p.track.targets.includes(x)) } })}>
+                                                {PTZ_TRACK_TARGET_LABEL[t]}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                <Field label={`Margem no centro: ${Math.round(p.track.deadZone * 100)}%`} hint="O alvo dentro desta faixa no meio da imagem já está bom: a câmera não mexe. Maior = gira menos vezes.">
+                                    <input type="range" min={5} max={60} value={Math.round(p.track.deadZone * 100)} onChange={e => set({ track: { ...p.track, deadZone: Number(e.target.value) / 100 } })} className="w-full accent-accent" />
+                                </Field>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+        </Card>
+    );
+}
+
+function PtzCapsBox({ caps }: { caps: PtzCaps }) {
+    if (!caps.ok) return <Notice kind="danger">{caps.error ?? 'A câmera não respondeu pelo ONVIF.'} Confira a porta e se o ONVIF está ligado na câmera.</Notice>;
+    const yes = (v: boolean) => (v ? 'sim' : 'não');
+    return (
+        <Notice kind="ok">
+            A câmera aceita PTZ pelo ONVIF. Giro contínuo: {yes(caps.continuous)} · posição absoluta: {yes(caps.absolute)} · zoom: {yes(caps.zoom)} ·
+            informa a posição: {yes(caps.position)} · posição inicial própria: {yes(caps.home)}
+            {!caps.position && <span className="mt-1 block">Como ela não informa onde está, a posição é estimada pelo tempo de giro: os limites e a volta para a posição padrão podem errar um pouco com o tempo. Use “Recalibrar” no ao vivo quando a câmera estiver na posição padrão.</span>}
+        </Notice>
+    );
+}

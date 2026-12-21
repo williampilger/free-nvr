@@ -3,10 +3,12 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Validação (zod) das entradas da API. O front usa os mesmos esquemas nos formulários.
+ * 2026.12.21 - Câmera com PTZ (ptz); os esquemas do PTZ ficam em ptz.ts
  */
 import { z } from 'zod';
 import { DETECT_MODES, OBJECT_LABELS, RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
 import { RTSP_TRANSPORTS } from './presets';
+import { zodSchema_ptzConfig } from './ptz';
 import { SETTINGS_SCHEMA } from './settings';
 
 const name = z.string().trim().min(1, 'Informe o nome').max(60, 'Nome muito longo');
@@ -79,6 +81,8 @@ export const zodSchema_cameraSave = z.object({
     motionDebug: z.boolean().default(false),
     preSeconds: z.number().int().min(0).max(60).default(5),
     postSeconds: z.number().int().min(2).max(300).default(10),
+    /** null = sem PTZ */
+    ptz: zodSchema_ptzConfig.nullable().default(null),
 });
 export type CameraSaveData = z.infer<typeof zodSchema_cameraSave>;
 

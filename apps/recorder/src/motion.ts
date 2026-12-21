@@ -33,6 +33,14 @@
  *    ser ignorados até ela melhorar.
  * 2026.12.20 - `trace`: o que foi visto no último quadro (blocos, objetos, disparo), para o registro do movimento; e o
  *   fim do movimento diz por quanto tempo houve objeto (`objectMs`, `objectFrames`): piscada curta não é "outro".
+ * 2026.12.21 - Imagem inteira "mexendo" depois de travada/troca da imagem lida: a Yoosee disparava a cada ~2 min um
+ *   movimento de ~40 s sem nada na cena (meia imagem acesa, IA chamando o cone de pessoa). Era o olheiro voltando da
+ *   imagem secundária para a principal e de volta: cada imagem tem enquadramento/nitidez próprios, e o fundo aprendido
+ *   numa não serve para a outra. Agora:
+ *  - `rebase()`: o olheiro trocou de imagem ou reconectou: o fundo recomeça (o ruído aprendido e o movimento em
+ *    andamento ficam);
+ *  - logo depois de travada, buraco ou quadro estragado (settle), mais de GLOBAL_AFTER_GAP dos blocos mexendo é troca
+ *    da imagem (o fundo recomeça), não objeto. Fora disso continua 75%, para não perder o carro grande de perto.
  */
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_W, type Box } from './ai';
 
@@ -137,6 +145,8 @@ export class MotionDetector {
     static ALPHA_ACTIVE = 0.004;
     /** acima disso (fração dos blocos) é troca de imagem, não objeto */
     static GLOBAL_CHANGE = 0.75;
+    /** o mesmo, logo depois de travada/buraco/quadro estragado (settle): a imagem que volta pode ter mudado inteira */
+    static GLOBAL_AFTER_GAP = 0.35;
     /** diferença média (0..255) abaixo da qual o quadro é cópia do anterior */
     static DUP_EPS = 0.05;
     /** sem quadro novo por mais que isso: houve travada/buraco */
@@ -263,9 +273,11 @@ export class MotionDetector {
         }
 
         // 4. troca da imagem inteira
-        if (nActive > Math.max(1, nValid) * MotionDetector.GLOBAL_CHANGE) {
+        const globalTh = this.settle > 0 ? MotionDetector.GLOBAL_AFTER_GAP : MotionDetector.GLOBAL_CHANGE;
+        if (nActive > Math.max(1, nValid) * globalTh) {
             bg.set(g);
             this.streak = 0;
+            if (this.settle > 0) this.settle--;
             this.trace = { at: now, active: null, objects: [], on: this.on, kind: 'r' };
             return this.checkEnd(now);
         }
@@ -365,6 +377,19 @@ export class MotionDetector {
         const score = this.peak;
         this.peak = 0;
         return { type: 'end', at, score, objectFrames: this.objectFrames, objectMs: Math.max(0, this.lastMotionAt - this.firstObjectAt) };
+    }
+
+    /**
+     * O olheiro passou a ler outra imagem (principal/secundária) ou reconectou: o fundo recomeça do próximo quadro
+     * (com aquecimento). O ruído aprendido e o movimento em andamento ficam (o fim vem por postSeconds, como sempre).
+     */
+    rebase() {
+        this.bg = null;
+        this.frames = 0;
+        this.streak = 0;
+        this.hasPrev = false;
+        this.lastFreshAt = 0;
+        this.settle = MotionDetector.SETTLE;
     }
 
     /** a câmera parou de mandar quadros: fecha o movimento aberto */

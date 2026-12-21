@@ -3,6 +3,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Ponto de entrada do @nvr/shared (roda no navegador e no Node: nada de Node nem Prisma aqui)
+ * 2026.12.21 - ptz
  */
 export * from './enums';
 export * from './schemas';
@@ -12,3 +13,4 @@ export * from './types';
 export * from './settings';
 export * from './version';
 export * from './streams';
+export * from './ptz';

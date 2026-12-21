@@ -7,12 +7,13 @@
  * ⚠️ DIRETRIZ: TODO fetch do front é feito AQUI. Componentes chamam API.<domínio>.<ação>(...).
  * `basicFetch` NUNCA lança exceção: retorna { conex, reqStat, success, data, msg }.
  * Vídeo (ao vivo e gravado) e fotos não passam por aqui: são URLs usadas direto no <video>/<img> (ver `urls`).
+ * 2026.12.21 - PTZ (joystick, posição padrão/limites, testar)
  */
 import { toast } from 'react-toastify';
 import { withBase } from '@/lib/basePath';
 import {
     cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
-    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type OutageInfo, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
+    type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type OutageInfo, type PtzCaps, type PtzCommandInput, type PtzSetup, type PtzStateInfo, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
     type SystemInfo, type UserInfo, type UserSaveData,
 } from '@nvr/shared';
 
@@ -120,6 +121,15 @@ const API = {
         motionLog: (id: number, from: number, to: number, signal?: AbortSignal) => basicFetch<{ entries: MotionLogEntry[] }>('GET', `cameras/${id}/motionlog?from=${new Date(from).toISOString()}&to=${new Date(to).toISOString()}`, undefined, { signal, alertError: false }),
         /** gravação manual: começar / parar (parar devolve a exportação do trecho) */
         manual: (id: number, action: 'start' | 'stop') => basicFetch<ManualResult>('POST', `cameras/${id}/manual`, { action }),
+    },
+    ptz: {
+        state: (id: number, signal?: AbortSignal) => basicFetch<{ state: PtzStateInfo }>('GET', `cameras/${id}/ptz`, undefined, { signal, alertError: false }),
+        /** joystick: o erro é mostrado por quem chama (sem um aviso a cada repetição) */
+        command: (id: number, cmd: PtzCommandInput) => basicFetch<{ state: PtzStateInfo }>('POST', `cameras/${id}/ptz`, cmd, { alertError: false }),
+        /** 🔐 admin */
+        setup: (id: number, d: PtzSetup) => basicFetch<{ msg: string, state: PtzStateInfo }>('POST', `cameras/${id}/ptz/setup`, d, { alertSuccess: true }),
+        /** 🔐 admin: gira a câmera um pouco e volta */
+        test: (d: { host: string, port: number, user: string, password: string, cameraId: number | null }) => basicFetch<{ caps: PtzCaps }>('POST', 'cameras/ptz-test', d),
     },
     exports: {
         list: (opts?: FetchOptions) => basicFetch<{ exports: ExportInfo[] }>('GET', 'exports', undefined, opts),

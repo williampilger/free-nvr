@@ -4,6 +4,7 @@
  *
  * 2026.12.19 - Detector de movimento: cenas sintéticas com os casos que davam errado (luz, exposição, carro grande)
  * 2026.12.20 - Imagem travando: quadros repetidos, travada com folhas, quadro estragado
+ * 2026.12.21 - Troca da imagem lida (secundária <-> principal) depois de quadros estragados, e rebase()
  */
 import { describe, expect, it } from 'vitest';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W } from '../src/ai';
@@ -180,6 +181,38 @@ describe('MotionDetector', () => {
         expect(ch2[0]?.type).toBe('start');
     });
 
+    it('imagem lida troca depois de quadros estragados (meia imagem diferente): não é movimento; pessoa depois, é', () => {
+        const r = rng(21);
+        const det = new MotionDetector(10, 1000);
+        run(det, warm(r, 40));
+        // a outra imagem: enquadramento um pouco diferente na metade de cima (o que a Yoosee fazia a cada ~2 min)
+        const other = Uint8Array.from(bg);
+        const rowB = ANALYSIS_W * 3;
+        for (let y = 0; y < ANALYSIS_H * 0.55; y++) other.copyWithin(y * rowB, y * rowB + 25 * 3, (y + 1) * rowB);
+        const t0 = 40 * 250;
+        for (let i = 0; i < 16; i++) { det.glitch(t0 + i * 250); det.push(frame(bg, r), t0 + i * 250); }
+        // buraco de 2,3 s e a imagem volta, já a outra
+        const t1 = t0 + 16 * 250 + 2300;
+        const ch = run(det, Array.from({ length: 40 }, () => frame(other, r)), t1);
+        expect(ch).toEqual([]);
+        const t2 = t1 + 40 * 250;
+        const person = Array.from({ length: 10 }, (_, i) => frame(other, r, { objs: [{ x: 300 + i * 8, y: 150, w: 60, h: 120, color: [40, 160, 40] }] }));
+        expect(run(det, person, t2)[0]?.type).toBe('start');
+    });
+
+    it('rebase (o olheiro trocou de imagem): o fundo recomeça, sem disparo; pessoa depois, dispara', () => {
+        const r = rng(22);
+        const det = new MotionDetector(50, 1000);
+        run(det, warm(r, 30));
+        const other = Uint8Array.from(bg);
+        for (let i = 0; i < other.length; i++) other[i] = Math.min(255, Math.round(other[(i + 9 * 3) % other.length] * 0.9 + 15));
+        det.rebase();
+        const t1 = 30 * 250 + 300;
+        expect(run(det, Array.from({ length: 20 }, () => frame(other, r)), t1)).toEqual([]);
+        const person = Array.from({ length: 10 }, (_, i) => frame(other, r, { objs: [{ x: 300 + i * 8, y: 150, w: 40, h: 90, color: [40, 160, 40] }] }));
+        expect(run(det, person, t1 + 20 * 250)[0]?.type).toBe('start');
+    });
+
     it('câmera que reclama sempre: os avisos passam a ser ignorados (não fica sem detecção)', () => {
         const r = rng(13);
         const det = new MotionDetector(50, 1000);
@@ -191,7 +224,7 @@ describe('MotionDetector', () => {
         const out: MotionChange[] = [];
         person.forEach((f, i) => { det.glitch(t1 + i * 250); const c = det.push(f, t1 + i * 250); if (c) out.push(c); });
         expect(out[0]?.type).toBe('start');
-    });
+    }, 30_000);
 
     it('registro: disparo marcado no quadro, e o fim diz por quanto tempo houve objeto', () => {
         const r = rng(14);

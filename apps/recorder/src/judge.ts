@@ -14,6 +14,10 @@
  * 2026.12.20 - "Outro" exige que o objeto tenha durado (OTHER_MIN_MS e OTHER_MIN_FRAMES): piscada de imagem, gota,
  *   inseto passando na lente, quadro estragado — coisas de menos de 1 s que a IA não reconhece — não viram evento.
  *   O que a IA identificou fica sempre, por mais curto que seja (carro rápido).
+ * 2026.12.21 - Stationary: o cone da Yoosee (caixa de ~22x50 px) virava "pessoa" de novo de tempos em tempos. Em caixa
+ *   pequena, 2-3 px de diferença já derrubam o IoU abaixo de 0,75: nascia um item novo, que passava a "ganhar" as vistas
+ *   seguintes e recomeçava a contagem. Agora casa com o item MAIS parecido (IoU > 0,5), e a caixa guardada anda devagar
+ *   (média) em vez de virar a última vista.
  */
 import { OBJECT_LABELS, type ObjectLabel } from '@nvr/shared';
 import { coverage, iou, type Box, type DetectLabel, type Detection } from './ai';
@@ -43,20 +47,39 @@ export function inMotion(det: Box, motion: Box | null): boolean {
 }
 
 /**
- * Objetos parados: a mesma coisa no mesmo lugar (IoU > 0,75) vista em 3+ análises ao longo de 5+ min deixa de contar
- * (o carro na garagem). Esquece o que não é visto há 6 h. Por câmera.
+ * Objetos parados: a mesma coisa no mesmo lugar (IoU > 0,5 com o item mais parecido) vista em 3+ análises ao longo de
+ * 5+ min deixa de contar (o carro na garagem, o cone). Esquece o que não é visto há 6 h. Por câmera.
  */
 export class Stationary {
     private items: { label: DetectLabel, box: Box, first: number, last: number, hits: number }[] = [];
-    static MATCH = 0.75;
+    static MATCH = 0.5;
+    /** quanto a caixa guardada anda em direção à vista nova */
+    static FOLLOW = 0.2;
     static MIN_HITS = 3;
     static MIN_AGE = 5 * 60_000;
     static FORGET = 6 * 3_600_000;
 
+    /** o item guardado mais parecido com a detecção (IoU > MATCH) */
+    private match(d: Detection) {
+        let it: typeof this.items[number] | null = null, best = Stationary.MATCH;
+        for (const i of this.items) {
+            if (i.label !== d.label) continue;
+            const v = iou(i.box, d.box);
+            if (v > best) { best = v; it = i; }
+        }
+        return it;
+    }
+
+    /** só consulta (não registra): a detecção é de um objeto parado? */
+    isStill(d: Detection, now: number): boolean {
+        const it = this.match(d);
+        return !!it && now - it.last < Stationary.FORGET && it.hits >= Stationary.MIN_HITS && now - it.first >= Stationary.MIN_AGE;
+    }
+
     /** registra a detecção e diz se ela é de um objeto parado */
     check(d: Detection, now: number): boolean {
         this.items = this.items.filter(i => now - i.last < Stationary.FORGET);
-        const it = this.items.find(i => i.label === d.label && iou(i.box, d.box) > Stationary.MATCH);
+        const it = this.match(d);
         if (!it) {
             this.items.push({ label: d.label, box: d.box, first: now, last: now, hits: 1 });
             if (this.items.length > 64) this.items.shift();
@@ -64,7 +87,8 @@ export class Stationary {
         }
         it.hits++;
         it.last = now;
-        it.box = d.box;
+        const f = Stationary.FOLLOW;
+        it.box = it.box.map((v, k) => v + f * (d.box[k] - v)) as Box;
         return it.hits >= Stationary.MIN_HITS && now - it.first >= Stationary.MIN_AGE;
     }
 }

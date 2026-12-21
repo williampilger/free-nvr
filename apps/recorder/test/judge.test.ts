@@ -79,6 +79,29 @@ describe('Stationary', () => {
         expect(s.check(det('vehicle', car), 6 * 60_000 + 7 * 3_600_000)).toBe(false);
     });
 
+    it('objeto pequeno com a caixa tremendo (o cone da Yoosee, vistas reais): depois de parado, não volta a contar', () => {
+        const s = new Stationary();
+        const seen: Box[] = [
+            [0.287, 0.185, 0.040, 0.140], [0.289, 0.185, 0.035, 0.138], [0.287, 0.186, 0.039, 0.148], [0.289, 0.182, 0.031, 0.134],
+            [0.288, 0.182, 0.035, 0.143], [0.289, 0.186, 0.029, 0.123], [0.288, 0.194, 0.036, 0.137], [0.289, 0.190, 0.035, 0.146],
+        ];
+        const res = seen.map((b, i) => s.check(det('person', b), i * 3 * 60_000));
+        expect(res.slice(0, 2)).toEqual([false, false]);
+        expect(res.slice(3)).toEqual([true, true, true, true, true]);
+        // uma pessoa de verdade passando perto do cone (outro lugar) conta
+        expect(s.check(det('person', [0.33, 0.2, 0.05, 0.2]), 30 * 60_000)).toBe(false);
+    });
+
+    it('isStill só consulta (não conta como vista)', () => {
+        const s = new Stationary();
+        const cone: Box = [0.29, 0.19, 0.035, 0.14];
+        [0, 3, 6].forEach(m => s.check(det('person', cone), m * 60_000));
+        expect(s.isStill(det('person', [0.288, 0.186, 0.037, 0.145]), 7 * 60_000)).toBe(true);
+        expect(s.isStill(det('person', [0.6, 0.5, 0.05, 0.2]), 7 * 60_000)).toBe(false);
+        const fresh = new Stationary();
+        for (let i = 0; i < 5; i++) expect(fresh.isStill(det('person', cone), i * 60_000)).toBe(false);
+    });
+
     it('"outro" curto demais (piscada): descartado; durou 1 s: fica; o que a IA identificou fica mesmo curto', () => {
         const s = new Stationary();
         const nothing = new Judge([...ALL], true);

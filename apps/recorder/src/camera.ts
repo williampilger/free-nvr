@@ -52,12 +52,19 @@
  *   fica em erro ("Detecção de movimento parada") e abre uma queda "detection" na linha do tempo.
  *   O olheiro também passou a usar o relógio de chegada (-use_wallclock_as_timestamps), como a gravação desde 2026.12.16:
  *   com a marca de tempo da câmera parada, o filtro fps não soltava quadro nenhum.
+ * 2026.12.21 - O olheiro trocando de imagem (a cada 2 min tenta voltar para a preferida) recomeça o fundo do detector:
+ *   o fundo aprendido na secundária, comparado com a principal, acendia meia imagem e virava um "movimento" de ~40 s.
+ *   E as voltas para a preferida que não dão quadro passam a ser espaçadas (2 -> 4 -> ... 32 min): a Yoosee tentava a
+ *   cada 2m16s e ficava ~20 s sem detecção em cada uma.
+ * PTZ (2026.12.21): câmera que gira tem um PtzController (ptz.ts). Enquanto ela gira (joystick ou seguindo) e até a
+ *   imagem assentar, os quadros não vão para o detector; depois, o fundo recomeça e os objetos parados são esquecidos
+ *   (outra posição, outra cena). Seguindo, a IA olha mais vezes (ANALYSIS_TRACK_MS) e cada alvo vai para o controlador.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { prisma, recordingsDir } from '@nvr/db';
-import { liveSnapshotRel, streamName, type DetectMode, type ObjectLabel, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
+import { prisma, recordingsDir, type OnvifTarget } from '@nvr/db';
+import { liveSnapshotRel, streamName, type DetectMode, type ObjectLabel, type PtzConfig, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W, objectDetector, type Box } from './ai';
 import ENV, { go2rtcRtsp } from './env';
 import { fileDuration, lastLine, Supervised } from './ffmpeg';
@@ -66,6 +73,7 @@ import { Judge, Stationary } from './judge';
 import { MotionDetector, type MotionChange } from './motion';
 import { MotionLogWriter, traceEntry } from './motionlog';
 import { DETECTION_STALL_MS, dbOutageStore, OutageTracker } from './outage';
+import { PtzController } from './ptz';
 import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
 import { coveredBy } from './timeline';
 
@@ -89,6 +97,9 @@ export type CamConfig = {
     postSeconds: number;
     /** gravação manual em andamento */
     manual: boolean;
+    /** PTZ ligado (e onde falar ONVIF com a câmera); null = câmera que não gira */
+    ptz: PtzConfig | null;
+    ptzTarget: OnvifTarget | null;
 };
 
 /** degraded: funcionando com a imagem de reserva (a mensagem diz qual e desde quando) */
@@ -143,6 +154,8 @@ type Candidate = {
 const MAX_ANALYSES = 24;
 /** espera entre análises: as primeiras, rápido; movimento longo sem nada identificado, a cada 3 s, sem teto */
 const analysisDelay = (j: Judge) => (j.confirmed || j.analyses >= 10 ? 3000 : 1000);
+/** seguindo movimento: a IA olha mais vezes (cada olhada pode virar um passo da câmera) e sem limite de análises */
+const ANALYSIS_TRACK_MS = 700;
 
 /** linha do stderr do ffmpeg que indica quadro estragado (perda de pacote, decodificação com erro) */
 export const DECODE_TROUBLE = /\[(h264|hevc|h265|mjpeg|rtsp|rtp)\b[^\]]*@|corrupt|conceal|error while decoding|missed \d+ packets|invalid nal|missing picture|could not find ref/i;
@@ -204,8 +217,14 @@ export class CameraWorker {
     /** último quadro de análise (a IA e a foto do evento usam) */
     private lastFrame: Uint8Array | null = null;
     private stationary = new Stationary();
+    /** câmera que gira */
+    private ptz: PtzController | null = null;
+    /** quadros que não foram para o detector (câmera girando): quando voltar, o fundo recomeça */
+    private ptzPaused = false;
     /** trocas seguidas do olheiro sem receber quadro (espera cada vez maior) */
     private watchFailures = 0;
+    /** voltas seguidas para a imagem preferida que não deram quadro (espaça as próximas tentativas) */
+    private prefFailures = 0;
     /** caminhos (relativos) já no índice */
     private indexed = new Set<string>();
     private indexing = false;
@@ -274,6 +293,16 @@ export class CameraWorker {
             this.keys.watch = wk;
             this.startWatcher(watchPreferred(cfg));
         }
+        if (cfg.ptz && cfg.ptzTarget) {
+            if (this.ptz) this.ptz.update(cfg.ptz, cfg.ptzTarget);
+            else {
+                this.ptz = new PtzController(this.id, cfg.ptz, cfg.ptzTarget, () => !!this.cand);
+                this.ptz.start();
+            }
+        } else if (this.ptz) {
+            void this.ptz.stop();
+            this.ptz = null;
+        }
         if (cfg.motionDebug) this.motionLog ??= new MotionLogWriter(this.id);
         else if (this.motionLog) { void this.motionLog.close(); this.motionLog = null; }
         void this.control();
@@ -281,6 +310,8 @@ export class CameraWorker {
 
     async stop() {
         clearInterval(this.timer);
+        await this.ptz?.stop();
+        this.ptz = null;
         await Promise.all([this.recMain?.stop(), this.recSub?.stop(), this.mot?.stop()]);
         this.recMain = null;
         this.recSub = null;
@@ -496,6 +527,8 @@ export class CameraWorker {
         this.watchQuality = quality;
         this.watchSince = Date.now();
         this.lastFrameAt = 0;
+        // outra imagem (ou a mesma reconectada): o fundo aprendido não vale mais
+        this.detector?.rebase();
         this.mot = this.makeWatcher(quality);
         this.mot.start();
     }
@@ -505,23 +538,30 @@ export class CameraWorker {
      * Espera 15 s na primeira vez e dobra a cada troca sem sucesso (até 2 min): com a câmera ou o go2rtc fora, tentar
      * de novo a cada poucos segundos abre uma sessão nova na câmera a cada vez, e câmera barata tem poucas sessões —
      * as presas de antes não expiram e ela fica recusando tudo. Volta a 15 s assim que chega um quadro.
-     * Na imagem de reserva, tenta voltar para a preferida a cada 2 min.
+     * Na imagem de reserva, tenta voltar para a preferida a cada 2 min, espaçando enquanto ela não ficar de pé.
      */
     private controlWatcher(now: number) {
         if (!this.mot) return;
         const pref = watchPreferred(this.cfg);
         const other: Quality = this.watchQuality === 'main' ? 'sub' : 'main';
-        if (this.lastFrameAt > this.watchSince) this.watchFailures = 0;
+        if (this.lastFrameAt > this.watchSince) {
+            this.watchFailures = 0;
+            // a preferida só "voltou" se ficou de pé por 1 min (a Yoosee manda uns quadros e trava de novo)
+            if (this.watchQuality === pref && this.lastFrameAt - this.watchSince > 60_000) this.prefFailures = 0;
+        }
         const silentFor = now - Math.max(this.watchSince, this.lastFrameAt);
         const wait = Math.min(120_000, 15_000 * 2 ** this.watchFailures);
         if (silentFor > wait) {
             const next = hasOwnSub(this.cfg) ? other : 'main';
             this.watchFailures = Math.min(this.watchFailures + 1, 8);
+            if (this.watchQuality === pref && next !== pref) this.prefFailures = Math.min(this.prefFailures + 1, 4);
             LogSystem.warn(261214120110, `detecção sem quadros da imagem ${this.watchQuality === 'main' ? 'principal' : 'secundária'} há ${Math.round(silentFor / 1000)} s: passando para a ${next === 'main' ? 'principal' : 'secundária'} (próxima troca em até ${Math.round(Math.min(120_000, 15_000 * 2 ** this.watchFailures) / 1000)} s)`, { cameraId: this.id });
             this.startWatcher(next);
             return;
         }
-        if (this.watchQuality !== pref && now - this.watchSince > 120_000) this.startWatcher(pref);
+        // volta para a preferida: a cada 2 min, espaçando (4, 8, 16, 32 min) enquanto ela seguir sem dar quadro. Cada
+        // tentativa frustrada deixa a detecção ~20 s sem imagem
+        if (this.watchQuality !== pref && now - this.watchSince > 120_000 * 2 ** this.prefFailures) this.startWatcher(pref);
     }
 
     private makeWatcher(quality: Quality) {
@@ -535,7 +575,7 @@ export class CameraWorker {
             },
             onStdout: chunk => this.onFrames(chunk),
             onStderrLine: line => { if (DECODE_TROUBLE.test(line)) this.detector?.glitch(); },
-            onStart: () => { this.motError = null; this.frameBuf = Buffer.alloc(0); },
+            onStart: () => { this.motError = null; this.frameBuf = Buffer.alloc(0); this.detector?.rebase(); },
             onError: msg => { this.motError = msg; },
             onExit: (code, tail) => {
                 if (code !== 0 && code !== 255) {
@@ -556,7 +596,19 @@ export class CameraWorker {
             this.lastFrameAt = Date.now();
             this.detFrameAt = this.lastFrameAt;
             this.lastFrame = frame;
+            // câmera girando (ou assentando): a imagem toda muda, não é movimento
+            if (this.ptz?.busy(this.lastFrameAt)) {
+                this.ptzPaused = true;
+                continue;
+            }
+            if (this.ptzPaused) {
+                this.ptzPaused = false;
+                this.detector?.rebase();
+                this.stationary = new Stationary();
+            }
             const ch = this.detector?.push(frame, this.lastFrameAt);
+            // seguir sem IA ("qualquer movimento"): a área que mexeu
+            if (this.ptz?.tracking && this.detector?.isActive && this.detector.box) void this.ptz.track('motion', this.detector.box, this.lastFrameAt);
             if (this.motionLog && this.detector?.trace) this.motionLog.add(traceEntry(this.detector.trace));
             if (ch?.type === 'start') void this.startMotion(ch);
             else if (ch?.type === 'end') void this.endMotion(ch);
@@ -582,7 +634,9 @@ export class CameraWorker {
         const c = this.cand;
         const frame = this.lastFrame;
         const frameAt = this.lastFrameAt;
-        if (!c || !c.judge.aiOn || c.inflight || !frame || Date.now() < c.nextAt || (c.judge.confirmed && c.judge.analyses >= MAX_ANALYSES)) return;
+        const tracking = !!this.ptz?.tracking;
+        if (!c || !c.judge.aiOn || c.inflight || !frame || Date.now() < c.nextAt || (!tracking && c.judge.confirmed && c.judge.analyses >= MAX_ANALYSES)) return;
+        if (this.ptz?.busy()) return;
         const box = this.detector?.box ?? null;
         c.inflight = (async () => {
             const dets = await objectDetector.detect(this.id, frame, box);
@@ -590,7 +644,13 @@ export class CameraWorker {
             if (!dets) { c.nextAt = now + 500; return; }
             this.motionLog?.addAi(frameAt, dets);
             const better = c.judge.add(dets, box, this.stationary, now);
-            c.nextAt = now + analysisDelay(c.judge);
+            c.nextAt = now + (tracking ? ANALYSIS_TRACK_MS : analysisDelay(c.judge));
+            if (tracking) {
+                // o alvo mais confiável entre os tipos que a câmera segue (objeto parado, como o cone, não)
+                const targets: readonly string[] = this.cfg.ptz?.track.targets ?? [];
+                const best = dets.filter(d => targets.includes(d.label) && !this.stationary.isStill(d, now)).sort((a, b) => b.score - a.score)[0];
+                if (best) void this.ptz?.track(best.label, best.box, frameAt);
+            }
             if (better) {
                 LogSystem.debug(261219090104, `identificado: ${better.label} (${(better.score * 100).toFixed(0)}%)`, { cameraId: this.id });
                 if (c.eventId === null) await this.ensureEvent(c, better, frame, 0);

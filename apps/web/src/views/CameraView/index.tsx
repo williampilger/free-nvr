@@ -21,15 +21,17 @@
  *   para mostrar/esconder (lembrado no aparelho).
  * 2026.12.21 - Quedas: a linha do tempo mostra listrado quando a câmera ficou sem imagem ou o gravador parou, e o
  *   horário sem gravação dentro de uma queda diz isso (em vez de só "Sem gravação neste horário").
+ * 2026.12.21 - PTZ: no ao vivo, joystick sobre o vídeo (PtzPad) para quem pode mover; botão para mostrar/esconder.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
+import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
 import { toast } from 'react-toastify';
-import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
+import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type OutageInfo, type PtzInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
 import MotionOverlay, { useMotionOverlayPref } from '@/components/MotionOverlay';
 import { LabelChip } from '@/components/ObjectLabel';
+import PtzPad from '@/components/PtzPad';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
 import { useDesktop } from '@/components/useMediaQuery';
@@ -50,6 +52,11 @@ type Props = {
     manualSince?: string | null;
     /** começou/parou a gravação manual: quem usa recarrega a câmera */
     onManualChange?: () => void;
+    /** câmera que gira (null = sem PTZ) */
+    ptz?: PtzInfo | null;
+    admin?: boolean;
+    /** mudou o PTZ (posição padrão, limites, seguir): quem usa recarrega a câmera */
+    onPtzChange?: () => void;
 };
 
 /** situação do <video> da gravação */
@@ -67,7 +74,8 @@ const MEDIA_ERROR: Record<number, string> = {
     4: 'O navegador não consegue tocar este arquivo (formato não suportado).',
 };
 
-export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange }: Props) {
+export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange, ptz = null, admin = false, onPtzChange }: Props) {
+    const [showPtz, setShowPtz] = useState(true);
     const desktop = useDesktop();
     const [manualBusy, setManualBusy] = useState(false);
     /** botão Gravar/Parar: parar já pede o arquivo do trecho para baixar (bandeja Exportações) */
@@ -329,6 +337,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     {!live && rate !== 1 && <span className="chip bg-overlay-strong text-ink">{rate}x</span>}
                     {atEvent?.label && <LabelChip label={atEvent.label} />}
                 </div>
+                {live && ptz?.canMove && showPtz && <PtzPad cameraId={cameraId} ptz={ptz} admin={admin} onChanged={onPtzChange} />}
             </div>
 
             {/* controles */}
@@ -350,6 +359,10 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                         title={showMotion ? 'Esconder onde o detector viu movimento' : 'Mostrar onde o detector viu movimento (registro do movimento)'}><MdGridOn /></button>
                 )}
                 {!live && <Segmented value={rate} onChange={setRate} options={RATES.map(r => ({ value: r, label: `${r}x` }))} />}
+                {live && ptz?.canMove && (
+                    <button className={`ctl ${showPtz ? 'ctl-on' : ''}`} onClick={() => setShowPtz(v => !v)} aria-pressed={showPtz}
+                        title={showPtz ? 'Esconder o joystick' : 'Mostrar o joystick (girar a câmera)'}><MdOpenWith /></button>
+                )}
                 {allowLive && (
                     <button className={`btn ${manualSince ? 'btn-live' : ''}`} onClick={() => void toggleManual()} disabled={manualBusy}
                         title={manualSince ? 'Parar e preparar o arquivo para baixar' : 'Gravar agora (protegido da limpeza)'}>

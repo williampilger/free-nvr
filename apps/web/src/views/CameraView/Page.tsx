@@ -4,6 +4,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Tela de uma câmera: título com a situação + CameraView (ao vivo e gravações)
+ * 2026.12.21 - Passa o PTZ (joystick no ao vivo)
  */
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -46,7 +47,8 @@ export default function CameraPage({ id, initialTime }: { id: number, initialTim
             {cam.status.error && cam.status.state === 'error' && <div className="mb-2 rounded-lg bg-danger-soft px-3 py-2 text-[13px] text-danger">{cam.status.error}</div>}
             {cam.status.error && cam.status.state === 'degraded' && <div className="mb-2 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">{cam.status.error}</div>}
             <CameraView cameraId={cam.id} allowLive={cam.enabled} initialTime={initialTime} hasSub={cam.hasSub}
-                manualSince={cam.manualSince} onManualChange={() => window.dispatchEvent(new Event(RELOAD))} />
+                manualSince={cam.manualSince} onManualChange={() => window.dispatchEvent(new Event(RELOAD))}
+                ptz={cam.ptz} admin={admin} onPtzChange={() => window.dispatchEvent(new Event(RELOAD))} />
         </>
     );
 }

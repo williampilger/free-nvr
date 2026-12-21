@@ -14,6 +14,7 @@
 // 2026.12.14 - Inicial: usuários, sessões, câmeras, segmentos gravados, eventos de movimento, ajustes
 // 2026.12.21 - Quedas (outages): quando a câmera ficou sem imagem ou o gravador esteve parado
 // 2026.12.21 - OutageKind.detection: a detecção de movimento ficou sem imagem com a gravação rodando
+// 2026.12.21 - PTZ: Camera.ptz (configuração, JSON) e PtzState (posição, quem está mexendo, o que a câmera suporta)
 // ─────────────────────────────────────────────────────────────────────────────
 
 generator client {
@@ -172,6 +173,8 @@ model Camera {
   /// segundos guardados antes/depois do movimento (modo events)
   preSeconds        Int        @default(5) @map("pre_seconds")
   postSeconds       Int        @default(10) @map("post_seconds")
+  /// 2026.12.21 - PTZ (JSON de PtzConfig em @nvr/shared); null = câmera sem PTZ
+  ptz               String?
   createdAt         DateTime   @default(now()) @map("created_at")
   updatedAt         DateTime   @updatedAt @map("updated_at")
   deletedAt         DateTime?  @map("deleted_at")
@@ -182,6 +185,7 @@ model Camera {
   Outages  Outage[]
   Status   CameraStatus?
   Users    UserCamera[]
+  PtzState PtzState?
 
   @@map("cameras")
 }
@@ -200,6 +204,34 @@ model CameraStatus {
   Camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
 
   @@map("camera_status")
+}
+
+/// 2026.12.21 - PTZ: escrito pela web (joystick) e pelo recorder (seguir movimento, volta automática).
+/// Posição na régua da tela (-1..1). Em movimento: a posição de quando começou + a velocidade desde `velSince`
+/// (a estimativa de agora é a conta; ver ptzIntegrate em @nvr/shared).
+model PtzState {
+  cameraId    Int       @id @map("camera_id")
+  pan         Float     @default(0)
+  tilt        Float     @default(0)
+  zoom        Float     @default(0)
+  /// device: a câmera informou | estimate: pelo tempo de movimento
+  source      String    @default("estimate")
+  velPan      Float     @default(0) @map("vel_pan")
+  velTilt     Float     @default(0) @map("vel_tilt")
+  velZoom     Float     @default(0) @map("vel_zoom")
+  /// em movimento desde (null = parada)
+  velSince    DateTime? @map("vel_since")
+  /// alguém está no joystick até: o seguir movimento e a volta automática esperam
+  manualUntil DateTime? @map("manual_until")
+  /// último movimento (qualquer um): a volta automática conta daqui
+  lastMoveAt  DateTime? @map("last_move_at")
+  /// o que a câmera suporta (JSON de PtzCaps), do último "Testar PTZ"
+  caps        String?
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  Camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+
+  @@map("ptz_state")
 }
 
 // ─── Gravações ───────────────────────────────────────────────────────────────

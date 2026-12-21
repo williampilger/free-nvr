@@ -35,6 +35,7 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 - WAL + `busy_timeout`: web e recorder escrevem ao mesmo tempo sem travar.
 - `Setting` guarda os ajustes da tela e, com chave começando em `_`, o estado interno (`_configRev`, `_recorder`, `_disk`, `_lastAutoBackup`).
 - **A web nunca fala com o recorder diretamente.** Ela grava no banco e incrementa `_configRev`; o recorder confere a cada 2 s e aplica. A situação das câmeras volta pelo banco (`CameraStatus`, a cada 5 s, ou quando muda).
+- `PtzState` (2026.12.21): posição e quem está mexendo na câmera que gira; escrito pela web (joystick) e pelo recorder (seguir, volta automática). Ver PTZ abaixo.
 - `Outage` guarda o histórico de quando não houve imagem: `camera` (a câmera ficou mais de 20 s sem mandar imagem nenhuma) e `system` (o recorder esteve parado: do último pulso `_recorder.lastSeenAt` até ele voltar). A linha do tempo mostra listrado.
 
 ## Câmeras no go2rtc
@@ -65,6 +66,13 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 - Detector: fundo com média móvel; pixel muda se a diferença passa do limiar; movimento se a fração mudada passa do limiar de área por 2 quadros seguidos. Troca de luz da cena inteira (> 60%) reinicia o fundo em vez de disparar. Os limiares vêm da **sensibilidade** (1-100).
 - Evento: início, fim (depois de `postSeconds` sem movimento), pico e uma foto (`frame.jpeg` do go2rtc) em `<gravações>/<id>/events/`.
 - Modo **"Gravar só quando houver movimento"**: grava tudo e apaga depois os trechos que não encostam em nenhum evento (com `preSeconds` antes e `postSeconds` depois). É o jeito de ter os segundos ANTES do movimento.
+
+## PTZ (câmera que gira)
+
+- Pelo ONVIF (`packages/db/src/onvif.ts`, SOAP à mão, sem dependência): relógio da câmera (a senha leva carimbo de tempo), endereços dos serviços (corrigidos para o host/porta que funcionam daqui), perfil com PTZ, giro contínuo/parar/posição/posição absoluta/Home.
+- Configuração na câmera (`Camera.ptz`, JSON de `PtzConfig`); situação em `PtzState`: posição na régua da tela (-1..1), velocidade e desde quando (a posição de agora é a conta: câmera que não informa a posição tem a posição **estimada** pelo tempo de giro), `manualUntil` (alguém no joystick), `lastMoveAt` e o que a câmera suporta (`caps`, do "Testar PTZ").
+- **Joystick: a web fala direto com a câmera** (o laço do banco de 2 s seria lento para mover na mão). Não é exceção à regra "web e recorder só conversam pelo banco": a web não fala com o recorder, e o recorder fica sabendo pelo `PtzState`. O aparelho repete o comando a cada ~300 ms; sem comando por 1,2 s (ou chegando num limite) a web manda parar.
+- **Recorder** (`apps/recorder/src/ptz.ts`, um por câmera com PTZ): lê o `PtzState` a cada 500 ms. Câmera girando (qualquer um) → os quadros não vão para o detector até assentar (1,5 s); depois o fundo recomeça e os objetos parados são esquecidos. Seguir: alvo da IA (ou a área que mexeu) fora do meio → um passo (gira um tempo proporcional e para) e espera assentar. Volta para a posição padrão depois de `returnAfterSeconds` sem mexer e sem movimento em andamento. Com alguém no joystick (`manualUntil`), não faz nada.
 
 ## Limpeza (a cada minuto)
 
