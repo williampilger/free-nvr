@@ -9,6 +9,8 @@
  * tempo, e câmera barata costuma estar com o relógio errado), endereços dos serviços, perfil com PTZ, nós (o que
  * ela suporta), mover contínuo / parar / posição / ir para posição / Home / presets.
  * ⚠️ A senha nunca vai para mensagem de erro nem para log.
+ * 2026.12.21 - Yoosee fechava a conexão sem responder: cabeçalho e corpo iam em dois pacotes e o servidor dela só lê o
+ *   primeiro. Agora vai tudo num write, com os cabeçalhos do cliente Go (o go2rtc funciona com ela).
  * 2026.12.21 - HTTP feito à mão (socket), tolerante: o servidor ONVIF da Yoosee responde um HTTP que o fetch do Node
  *   recusa (ele é estrito com o formato; o go2rtc, em Go, aceita), e o teste dava "não aceitou a conexão". Agora lê
  *   o que vier (fim de linha só com \n, cabeçalhos tortos, sem Content-Length, chunked) e, se falhar, diz o motivo real.
@@ -93,7 +95,8 @@ export function httpPostLenient(url: string, contentType: string, body: string, 
     const host = u.hostname.replace(/^\[|\]$/g, '');
     const port = Number(u.port || 80);
     const payload = Buffer.from(body, 'utf8');
-    const head = `POST ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: ${contentType}\r\nContent-Length: ${payload.length}\r\nConnection: close\r\n\r\n`;
+    // igual ao Go (go2rtc, que a Yoosee aceita): sem "Connection: close" e tudo num pacote só (ver o write abaixo)
+    const head = `POST ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nUser-Agent: Go-http-client/1.1\r\nContent-Length: ${payload.length}\r\nContent-Type: ${contentType}\r\n\r\n`;
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         let done = false;
@@ -121,15 +124,21 @@ export function httpPostLenient(url: string, contentType: string, body: string, 
             resolve({ status, text: b.toString('utf8') });
         };
         sock.setTimeout(timeoutMs, () => (chunks.length ? finish() : fail('não respondeu')));
-        sock.on('connect', () => { sock.write(head); sock.write(payload); });
+        // cabeçalho e corpo num write só: o servidor ONVIF da Yoosee lê um pacote e, se o corpo não veio junto, fecha sem responder
+        sock.setNoDelay(true);
+        sock.on('connect', () => sock.write(Buffer.concat([Buffer.from(head, 'latin1'), payload])));
         sock.on('data', c => {
             chunks.push(c);
             // resposta completa com Content-Length: não espera a câmera fechar
             const raw = Buffer.concat(chunks);
             const m = /\r?\n\r?\n/.exec(raw.toString('latin1'));
             if (!m) return;
-            const len = Number(/^content-length:\s*(\d+)/im.exec(raw.subarray(0, m.index).toString('latin1'))?.[1] ?? NaN);
-            if (Number.isFinite(len) && raw.length - (m.index + m[0].length) >= len) finish();
+            const headText = raw.subarray(0, m.index).toString('latin1');
+            const len = Number(/^content-length:\s*(\d+)/im.exec(headText)?.[1] ?? NaN);
+            if (Number.isFinite(len)) { if (raw.length - (m.index + m[0].length) >= len) finish(); return; }
+            // sem Content-Length (conexão mantida aberta): o envelope SOAP fechou = acabou
+            if (!/^transfer-encoding:\s*chunked/im.test(headText) && /<\/(?:[\w.-]+:)?Envelope>\s*$/.test(raw.toString('utf8'))) finish();
+            else if (/\r?\n0\r?\n\r?\n$/.test(raw.toString('latin1'))) finish();
         });
         sock.on('end', finish);
         sock.on('close', finish);
@@ -143,10 +152,10 @@ export function httpPostLenient(url: string, contentType: string, body: string, 
 
 async function soap(url: string, body: string, auth: { user: string, password: string, offsetMs: number } | null, timeoutMs = 4000): Promise<string> {
     const env = `<?xml version="1.0" encoding="UTF-8"?><s:Envelope ${NS}>${auth ? security(auth.user, auth.password, auth.offsetMs) : ''}<s:Body>${body}</s:Body></s:Envelope>`;
-    const res = await httpPostLenient(url, 'application/soap+xml; charset=utf-8', env, timeoutMs);
+    const res = await httpPostLenient(url, 'application/soap+xml;charset=utf-8', env, timeoutMs);
     const text = res.text;
     const ok = res.status >= 200 && res.status < 300;
-    if (!ok || /<(?:\w+:)?Fault\b/.test(text)) {
+    if (!ok || /<(?:[\w.-]+:)?Fault\b/.test(text)) {
         const reason = (xmlTag(text, 'Text') ?? xmlTag(text, 'Reason') ?? '').replace(/<[^>]+>/g, '').trim();
         const sub = xmlTags(text, 'Value').map(v => v.body.trim()).join(' ');
         if (res.status === 401 || /NotAuthorized|Sender not authorized|authority/i.test(`${reason} ${sub}`)) throw new OnvifError('Usuário ou senha do ONVIF recusados pela câmera', 'auth');

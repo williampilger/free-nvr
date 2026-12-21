@@ -5,6 +5,7 @@
  * 2026.12.21 - Cliente ONVIF do PTZ (packages/db/src/onvif.ts) contra uma câmera falsa: senha (digest com o relógio
  *   da câmera), endereços informados com IP interno, perfil com PTZ, mover/parar/posição, erros em linguagem de gente
  * 2026.12.21 - HTTP torto (Yoosee): fim de linha só com \n, sem Content-Length, chunked
+ * 2026.12.21 - pedido num pacote só, sem Connection: close (a Yoosee lê só o primeiro pacote)
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -134,5 +135,26 @@ describe('ONVIF PTZ', () => {
         expect(b.text).toBe('<ok>2</ok>');
         srv.close();
         await expect(httpPostLenient('http://127.0.0.1:1/x', 'text/xml', '', 2000)).rejects.toThrow(/recusou a conexão/);
+    });
+
+    it('servidor que lê um pacote só (Yoosee): pedido inteiro no primeiro pacote; resposta sem Content-Length e conexão aberta', async () => {
+        const body = `<?xml version="1.0"?><s:Envelope><s:Body>${'x'.repeat(1500)}</s:Body></s:Envelope>`;
+        let first = '';
+        const srv = net.createServer(sock => {
+            sock.once('data', c => {
+                first = c.toString('latin1');
+                if (!first.includes('</s:Envelope>') || /connection:\s*close/i.test(first)) return sock.destroy();
+                // responde e NÃO fecha (keep-alive), sem Content-Length
+                sock.write('HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<SOAP-ENV:Envelope><ok/></SOAP-ENV:Envelope>');
+            });
+        });
+        await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()));
+        const p = (srv.address() as AddressInfo).port;
+        const t0 = Date.now();
+        const a = await httpPostLenient(`http://127.0.0.1:${p}/onvif/device_service`, 'application/soap+xml;charset=utf-8', body, 3000);
+        expect(a.text).toContain('<ok/>');
+        expect(Date.now() - t0).toBeLessThan(1000);
+        expect(first).toMatch(/^POST \/onvif\/device_service HTTP\/1\.1\r\nHost: 127\.0\.0\.1:\d+\r\nUser-Agent: Go-http-client\/1\.1\r\n/);
+        srv.close();
     });
 });
