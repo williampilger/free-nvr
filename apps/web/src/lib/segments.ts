@@ -3,7 +3,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.16 - Qual arquivo gravado cobre o horário t
- * 2026.12.21 - outageAt: o horário t caiu numa queda (câmera sem imagem / gravador parado)?
+ * 2026.12.21 - outageAt: o horário t caiu numa queda (câmera sem imagem / gravador parado / detecção parada)?
  *
  * Em caso de sobreposição:
  *  - a imagem principal ganha da secundária (a secundária só sobra onde a principal faltou, mas na troca os dois
@@ -42,6 +42,8 @@ export function outageNotice(o: OutageInfo): { title: string, detail: string } {
     const span = `Das ${formatTime(o.startAt, false)} ${o.endAt ? `às ${formatTime(o.endAt, false)}` : 'até agora'}`;
     return {
         title: `${OUTAGE_KIND_LABEL[o.kind]} neste horário`,
-        detail: o.kind === 'camera' ? `${span}: a câmera não mandou imagem (desligada, sem rede ou travada).` : `${span}: o gravador não estava funcionando.`,
+        detail: o.kind === 'camera' ? `${span}: a câmera não mandou imagem (desligada, sem rede ou travada).`
+            : o.kind === 'detection' ? `${span}: a câmera gravava, mas a detecção de movimento não recebia imagem (nada disparou; no modo só com movimento, os trechos não ficaram).`
+                : `${span}: o gravador não estava funcionando.`,
     };
 }

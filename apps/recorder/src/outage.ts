@@ -11,21 +11,26 @@
  * GRAVADOR (recoverAfterRestart, ao iniciar): o pulso (_recorder.lastSeenAt, a cada 10 s e na saída) diz até quando
  *   ele esteve de pé. Parado mais que SYSTEM_GAP_MS: queda "system" do último pulso até agora. Quedas de câmera que
  *   ficaram abertas (o recorder caiu sem fechar) terminam no último pulso.
+ * 2026.12.21 - DETECÇÃO PARADA: o mesmo OutageTracker, com kind "detection" e carência maior (DETECTION_STALL_MS), mede
+ *   o tempo em que a gravação seguia mas a detecção não recebia quadros (a Yoosee ficou horas assim e nada avisava).
  */
 import { getInternal, prisma } from '@nvr/db';
+import type { OutageKind } from '@nvr/shared';
 
 /** sem imagem nenhuma por este tempo vira queda */
 export const OUTAGE_AFTER_MS = 20_000;
 /** gravador parado por mais que isso vira queda "system" (reinício rápido não conta) */
 export const SYSTEM_GAP_MS = 60_000;
+/** detecção sem quadros (com a gravação rodando) por este tempo vira erro na câmera e queda "detection" */
+export const DETECTION_STALL_MS = 60_000;
 
 export type OutageStore = {
     open(startAt: Date, reason: string | null): Promise<number>;
     close(id: number, endAt: Date): Promise<void>;
 };
 
-export const dbOutageStore = (cameraId: number): OutageStore => ({
-    open: async (startAt, reason) => (await prisma.outage.create({ data: { cameraId, kind: 'camera', startAt, reason: reason?.slice(0, 500) ?? null } })).id,
+export const dbOutageStore = (cameraId: number, kind: Exclude<OutageKind, 'system'> = 'camera'): OutageStore => ({
+    open: async (startAt, reason) => (await prisma.outage.create({ data: { cameraId, kind, startAt, reason: reason?.slice(0, 500) ?? null } })).id,
     close: async (id, endAt) => { await prisma.outage.update({ where: { id }, data: { endAt } }); },
 });
 
@@ -34,8 +39,8 @@ export class OutageTracker {
     private openId: number | null = null;
     private busy = false;
 
-    /** startedAt: a câmera começou a ser lida agora (a carência conta daqui) */
-    constructor(private store: OutageStore, startedAt = Date.now()) {
+    /** startedAt: a câmera começou a ser lida agora (a carência conta daqui); afterMs: a carência */
+    constructor(private store: OutageStore, startedAt = Date.now(), private afterMs = OUTAGE_AFTER_MS) {
         this.lastImageAt = startedAt;
     }
 
@@ -51,7 +56,7 @@ export class OutageTracker {
                     await this.store.close(this.openId, new Date(now));
                     this.openId = null;
                 }
-            } else if (this.openId === null && now - this.lastImageAt >= OUTAGE_AFTER_MS) {
+            } else if (this.openId === null && now - this.lastImageAt >= this.afterMs) {
                 this.openId = await this.store.open(new Date(this.lastImageAt), reason);
             }
         } finally {

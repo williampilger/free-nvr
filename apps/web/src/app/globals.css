@@ -65,6 +65,7 @@
     --color-tl-outside: rgb(0 0 0 / .45);        /* fora do dia / futuro */
     --color-tl-offline: #b5525b;                 /* câmera sem imagem (listrado) */
     --color-tl-down: #6b7180;                    /* gravador parado (listrado) */
+    --color-tl-nodetect: #c98a2b;                /* detecção parada, gravação seguindo (listrado) */
 
     /* Marca do desenvolvedor (identidade william.pilger) - só no DevCredit */
     --color-dev-brand: #0b1020;
@@ -216,6 +217,7 @@ body {
 /* linha do tempo: períodos sem imagem, listrados (não confundem com gravado nem com "só não gravou") */
 .tl-offline { background: repeating-linear-gradient(135deg, var(--color-tl-offline) 0 3px, transparent 3px 7px); }
 .tl-down { background: repeating-linear-gradient(135deg, var(--color-tl-down) 0 3px, transparent 3px 7px); }
+.tl-nodetect { background: repeating-linear-gradient(135deg, var(--color-tl-nodetect) 0 3px, transparent 3px 7px); }
 
 .pb-safe { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .pt-safe { padding-top: env(safe-area-inset-top); }

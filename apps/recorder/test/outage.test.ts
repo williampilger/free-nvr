@@ -3,12 +3,13 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.21 - Quedas da câmera: carência, início na última imagem, fim quando volta
+ * 2026.12.21 - Detecção parada: a mesma lógica com carência própria (DETECTION_STALL_MS)
  */
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@nvr/db', () => ({ prisma: {}, getInternal: async () => null }));
 
-const { OUTAGE_AFTER_MS, OutageTracker } = await import('../src/outage');
+const { DETECTION_STALL_MS, OUTAGE_AFTER_MS, OutageTracker } = await import('../src/outage');
 
 function fakeStore() {
     const rows: { id: number, startAt: number, endAt: number | null, reason: string | null }[] = [];
@@ -63,5 +64,17 @@ describe('quedas da câmera', () => {
         expect(s.rows[0].endAt).toBe(90_000);
         await tr.close(95_000);
         expect(s.rows[0].endAt).toBe(90_000);
+    });
+
+    it('detecção parada: só vira queda depois da carência própria, desde o último quadro', async () => {
+        const s = fakeStore();
+        const tr = new OutageTracker(s, 0, DETECTION_STALL_MS);
+        await tr.update(5_000, true, null);
+        await tr.update(5_000 + OUTAGE_AFTER_MS, false, 'parada');
+        expect(s.rows).toEqual([]);
+        await tr.update(5_000 + DETECTION_STALL_MS, false, 'parada');
+        expect(s.rows).toEqual([{ id: 1, startAt: 5_000, endAt: null, reason: 'parada' }]);
+        await tr.update(200_000, true, null);
+        expect(s.rows[0].endAt).toBe(200_000);
     });
 });

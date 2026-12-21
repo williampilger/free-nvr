@@ -67,10 +67,12 @@ export type Quality = typeof QUALITIES[number];
  * 2026.12.21 - Por que não houve imagem num período (linha do tempo listrada):
  *  - camera: a câmera não mandou imagem nenhuma (desligada, sem rede, travada);
  *  - system: o gravador esteve parado (máquina desligada, atualização, queda): vale para todas as câmeras.
+ * 2026.12.21 - detection: a gravação seguiu, mas a detecção de movimento não recebia imagem (nada disparava, e no modo
+ *   "só com movimento" os trechos foram apagados).
  */
-export const OUTAGE_KINDS = ['camera', 'system'] as const;
+export const OUTAGE_KINDS = ['camera', 'system', 'detection'] as const;
 export type OutageKind = typeof OUTAGE_KINDS[number];
-export const OUTAGE_KIND_LABEL: Record<OutageKind, string> = { camera: 'Câmera sem imagem', system: 'Gravador parado' };
+export const OUTAGE_KIND_LABEL: Record<OutageKind, string> = { camera: 'Câmera sem imagem', system: 'Gravador parado', detection: 'Detecção parada' };
 
 export const EVENT_TYPES = ['motion'] as const;
 export type EventType = typeof EVENT_TYPES[number];

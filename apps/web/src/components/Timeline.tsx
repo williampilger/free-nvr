@@ -14,12 +14,16 @@
  * Trechos vizinhos (folga < 5 s) viram um bloco só: um dia de gravação contínua são ~1440 arquivos.
  * 2026.12.21 - Quedas, listradas: vermelho = câmera sem imagem, cinza = gravador parado (passar o mouse diz o motivo).
  *   Um buraco liso continua sendo "não gravou" (modo só com movimento, ou gravação desligada) com a câmera no ar.
+ * 2026.12.21 - Listrado âmbar = detecção parada (a câmera gravava, mas o movimento não era detectado).
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { MdRemove, MdAdd } from 'react-icons/md';
 import { formatDate, formatTime, OUTAGE_KIND_LABEL, pad2, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
 
 type Range = { s: number, e: number };
+/** listrado de cada tipo de queda (globals.css) */
+const OUTAGE_CLASS: Record<OutageInfo['kind'], string> = { camera: 'tl-offline', system: 'tl-down', detection: 'tl-nodetect' };
+
 type OutageBlock = Range & { kind: OutageInfo['kind'], reason: string | null, open: boolean };
 
 function merge(items: Range[], gapMs: number): Range[] {
@@ -252,7 +256,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 <div className="flex flex-col gap-px py-1">
                     {rowBlocks.map(r => (
                         <div key={r.id} className={`relative ${rowH}`}>
-                            {r.outages.filter(inView).map(b => <div key={`o${b.s}`} className={`absolute inset-y-0.5 rounded-[3px] ${b.kind === 'system' ? 'tl-down' : 'tl-offline'}`} style={blockStyle(b)} title={outageTitle(b)} />)}
+                            {r.outages.filter(inView).map(b => <div key={`o${b.s}`} className={`absolute inset-y-0.5 rounded-[3px] ${OUTAGE_CLASS[b.kind]}`} style={blockStyle(b)} title={outageTitle(b)} />)}
                             {r.sub.filter(inView).map(b => <div key={`s${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-sub" style={blockStyle(b)} />)}
                             {r.rec.filter(inView).map(b => <div key={`r${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-rec" style={blockStyle(b)} />)}
                             {r.motion.filter(inView).map(b => <div key={`m${b.s}`} className="absolute bottom-0.5 h-1/3 rounded-[2px] bg-tl-motion" style={blockStyle(b)} />)}
@@ -296,6 +300,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-manual" /> Manual (protegida)</span>
                 {outageKinds.has('camera') && <span className="inline-flex items-center gap-1"><span className="tl-offline inline-block h-2 w-3 rounded-sm" /> Câmera sem imagem</span>}
                 {outageKinds.has('system') && <span className="inline-flex items-center gap-1"><span className="tl-down inline-block h-2 w-3 rounded-sm" /> Gravador parado</span>}
+                {outageKinds.has('detection') && <span className="inline-flex items-center gap-1"><span className="tl-nodetect inline-block h-2 w-3 rounded-sm" /> Detecção parada</span>}
                 {app ? <span>Arraste para escolher o horário · pinça para aproximar</span> : <span>{selecting ? 'Arraste para marcar o trecho' : 'Clique para ir · roda do mouse aproxima · arraste para deslocar'}</span>}
             </div>
         </div>

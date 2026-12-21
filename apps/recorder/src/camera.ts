@@ -46,6 +46,12 @@
  *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
  * QUEDAS (2026.12.21): sem imagem nenhuma (gravadores e olheiro) por 20 s, a queda vai para a tabela outages
  *   (outage.ts) e aparece listrada na linha do tempo; fecha quando a imagem volta ou a câmera para.
+ * DETECÇÃO PARADA (2026.12.21): a gravação seguindo não dizia nada sobre a detecção. A Yoosee ficou horas com o olheiro
+ *   sem quadros (a noite toda, e de novo de manhã) e a câmera só aparecia como "conectando": nada disparava e, no modo
+ *   "só com movimento", tudo foi apagado. Agora, gravando mas com a detecção sem quadros por DETECTION_STALL_MS, a câmera
+ *   fica em erro ("Detecção de movimento parada") e abre uma queda "detection" na linha do tempo.
+ *   O olheiro também passou a usar o relógio de chegada (-use_wallclock_as_timestamps), como a gravação desde 2026.12.16:
+ *   com a marca de tempo da câmera parada, o filtro fps não soltava quadro nenhum.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -59,7 +65,7 @@ import LogSystem from './log';
 import { Judge, Stationary } from './judge';
 import { MotionDetector, type MotionChange } from './motion';
 import { MotionLogWriter, traceEntry } from './motionlog';
-import { dbOutageStore, OutageTracker } from './outage';
+import { DETECTION_STALL_MS, dbOutageStore, OutageTracker } from './outage';
 import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
 import { coveredBy } from './timeline';
 
@@ -149,7 +155,9 @@ export const DECODE_TROUBLE = /\[(h264|hevc|h265|mjpeg|rtsp|rtp)\b[^\]]*@|corrup
  */
 export function watcherArgs(input: string, motionFps: number, jpgPath: string): string[] {
     return [
-        '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        // relógio de chegada (como a gravação): câmera com a marca de tempo parada (Yoosee) fazia o filtro fps não soltar
+        // quadro nenhum, e a detecção ficava cega com a gravação rodando
+        '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-fflags', '+genpts', '-use_wallclock_as_timestamps', '1',
         '-rtsp_transport', 'tcp', '-timeout', '10000000', '-i', input,
         '-map', '0:v:0', '-an', '-vf', `fps=${motionFps},scale=${ANALYSIS_W}:${ANALYSIS_H}:force_original_aspect_ratio=decrease,pad=${ANALYSIS_W}:${ANALYSIS_H}:-1:-1:color=0x727272`,
         '-f', 'rawvideo', '-pix_fmt', 'bgr24', 'pipe:1',
@@ -188,6 +196,8 @@ export class CameraWorker {
     private detector: MotionDetector | null = null;
     private frameBuf: Buffer = Buffer.alloc(0);
     private lastFrameAt = 0;
+    /** último quadro da detecção, sem zerar quando o olheiro troca de imagem (para "detecção parada desde") */
+    private detFrameAt = Date.now();
     private motError: string | null = null;
     /** movimento em andamento: o que a IA viu até agora e o evento (se já existe) */
     private cand: Candidate | null = null;
@@ -213,10 +223,13 @@ export class CameraWorker {
     private controlling = false;
     /** queda (sem imagem nenhuma) em andamento */
     private outage: OutageTracker;
+    /** detecção parada com a gravação rodando */
+    private detOutage: OutageTracker;
     status: CamStatus = { state: 'connecting', recording: false, motion: false, error: null, lastSegmentAt: null };
 
     constructor(public cfg: CamConfig) {
         this.outage = new OutageTracker(dbOutageStore(cfg.id));
+        this.detOutage = new OutageTracker(dbOutageStore(cfg.id, 'detection'), Date.now(), DETECTION_STALL_MS);
     }
 
     get id() { return this.cfg.id; }
@@ -255,6 +268,7 @@ export class CameraWorker {
             this.keys.mot = mk;
             void this.endMotion(this.detector?.flush() ?? null);
             this.detector = mk ? new MotionDetector(cfg.motionSensitivity, cfg.postSeconds * 1000) : null;
+            this.detFrameAt = Date.now();
         }
         if (first || wk !== this.keys.watch) {
             this.keys.watch = wk;
@@ -275,6 +289,7 @@ export class CameraWorker {
         await this.motionLog?.close();
         await this.indexSegments(true);
         await this.outage.close().catch(e => LogSystem.error(261221100101, `fechar a queda da câmera: ${(e as Error).message}`, { cameraId: this.id }));
+        await this.detOutage.close().catch(e => LogSystem.error(261221111001, `fechar a queda da detecção: ${(e as Error).message}`, { cameraId: this.id }));
     }
 
     // ─── Gravação: qual imagem grava ────────────────────────────────────────
@@ -539,6 +554,7 @@ export class CameraWorker {
             const frame = Uint8Array.prototype.slice.call(this.frameBuf, 0, ANALYSIS_FRAME_BYTES);
             this.frameBuf = this.frameBuf.subarray(ANALYSIS_FRAME_BYTES);
             this.lastFrameAt = Date.now();
+            this.detFrameAt = this.lastFrameAt;
             this.lastFrame = frame;
             const ch = this.detector?.push(frame, this.lastFrameAt);
             if (this.motionLog && this.detector?.trace) this.motionLog.add(traceEntry(this.detector.trace));
@@ -691,6 +707,8 @@ export class CameraWorker {
         const wantMain = this.wantsMain();
         const wantsMot = !!this.detector;
         const motOk = !!this.mot?.running && now - this.lastFrameAt < 15_000;
+        // gravando, mas a detecção sem quadros há muito tempo: nada dispara (e no modo "events" tudo é apagado)
+        const detStalled = wantsMot && recordingNow && !motOk && now - this.detFrameAt >= DETECTION_STALL_MS;
         const watchOnBackup = this.watchQuality !== watchPreferred(this.cfg);
         const ign = !!this.detector?.ignoringGlitches;
         if (ign !== this.ignoringGlitches) {
@@ -710,6 +728,9 @@ export class CameraWorker {
                 const why = [`principal: ${main?.error ?? 'sem imagem'}`, sub ? `secundária: ${sub.error ?? 'sem imagem'}` : null].filter(Boolean).join('; ');
                 error = `Sem imagem para gravar (${why})`;
             }
+        } else if (detStalled) {
+            state = 'error';
+            error = `Detecção de movimento parada desde ${hhmm(this.detFrameAt)}: a câmera grava, mas nenhum movimento é detectado${this.motError ? ` (${this.motError})` : ''}`;
         } else if (wantMain && !mainOk && subOk && this.mainDownSince && now - this.mainDownSince > 8000) {
             state = 'degraded';
             error = `Gravando a imagem secundária: a principal está sem imagem desde ${hhmm(this.mainDownSince)}${main?.error ? ` (${main.error})` : ''}`;
@@ -739,6 +760,16 @@ export class CameraWorker {
             if (was && !this.outage.isOpen) LogSystem.info(261221100103, 'câmera voltou a mandar imagem', { cameraId: this.id });
         } catch (e) {
             LogSystem.error(261221100104, `registrar a queda da câmera: ${(e as Error).message}`, { cameraId: this.id });
+        }
+        // detecção parada: só com a gravação rodando (sem imagem nenhuma, a queda acima já cobre)
+        const detOk = !wantsMot || !recordingNow || motOk;
+        try {
+            const was = this.detOutage.isOpen;
+            await this.detOutage.update(now, detOk, error);
+            if (!was && this.detOutage.isOpen) LogSystem.warn(261221111002, `detecção de movimento sem quadros desde ${hhmm(this.detFrameAt)} (a gravação continua)${this.motError ? `: ${this.motError}` : ''}`, { cameraId: this.id });
+            if (was && !this.detOutage.isOpen) LogSystem.info(261221111003, 'detecção de movimento voltou a receber quadros', { cameraId: this.id });
+        } catch (e) {
+            LogSystem.error(261221111004, `registrar a queda da detecção: ${(e as Error).message}`, { cameraId: this.id });
         }
     }
 }
