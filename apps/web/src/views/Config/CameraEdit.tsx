@@ -15,11 +15,12 @@
  *   A posição padrão e os limites se marcam no ao vivo, levando a câmera até lá com o joystick.
  * 2026.12.21 - 6. Zonas (desenhadas na foto; detectar só nelas), 7. Avisos e alarme (o que avisa, em que zonas, horários
  *   armados, sirene/luz da câmera no alarme), 8. Luz, sirene e falar (descobrir pelo ONVIF e escolher o comando).
+ * 2026.12.21 - "Apagar gravações": todas as desta câmera (com prévia), sem remover a câmera.
  */
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
-import { MdArrowBack, MdCheckCircle, MdDelete, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdOpenWith, MdSave } from 'react-icons/md';
+import { MdArrowBack, MdCheckCircle, MdDelete, MdDeleteSweep, MdEdit, MdError, MdManageSearch, MdNetworkCheck, MdOpenWith, MdSave } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import {
     DETECT_MODE_HINT, DETECT_MODE_LABEL, DETECT_MODES, OBJECT_LABEL_NAME, OBJECT_LABELS,
@@ -32,6 +33,7 @@ import {
 import API from '@/api';
 import { OBJECT_ICON } from '@/components/ObjectLabel';
 import ZoneEditor from '@/components/ZoneEditor';
+import DeleteRecordings, { type DeleteRecordingsTarget } from '@/components/DeleteRecordings';
 import { Card, Checkbox, Field, Input, Modal, Notice, NumberInput, PageHeader, Select, Spinner, useConfirm } from '@/components/ui';
 
 const DEFAULT_FORM: Omit<CameraSaveData, 'sourceMain' | 'sourceSub' | 'connection'> = {
@@ -60,6 +62,7 @@ export default function CameraEditView({ id }: { id: number | null }) {
     const [profiles, setProfiles] = useState<{ url: string, name: string | null }[] | null>(null);
     const [scanOpen, setScanOpen] = useState(false);
     const [removeOpen, setRemoveOpen] = useState(false);
+    const [wipe, setWipe] = useState<DeleteRecordingsTarget | null>(null);
     const [purge, setPurge] = useState(false);
     const { confirm, node } = useConfirm();
 
@@ -337,10 +340,16 @@ export default function CameraEditView({ id }: { id: number | null }) {
 
                 <div className="flex flex-wrap items-center gap-2">
                     <button className="btn btn-primary btn-lg" onClick={() => void save()} disabled={saving}><MdSave /> {saving ? 'Salvando...' : 'Salvar'}</button>
-                    {id && <button className="btn btn-danger ml-auto" onClick={() => setRemoveOpen(true)}><MdDelete /> Remover câmera</button>}
+                    {id && (
+                        <div className="ml-auto flex flex-wrap gap-2">
+                            <button className="btn btn-danger" onClick={() => setWipe({ cameras: [{ id, name: form.name }], startAt: Date.UTC(2000, 0, 1), endAt: Date.now() + 86_400_000, what: 'Todas as gravações' })}><MdDeleteSweep /> Apagar gravações</button>
+                            <button className="btn btn-danger" onClick={() => setRemoveOpen(true)}><MdDelete /> Remover câmera</button>
+                        </div>
+                    )}
                 </div>
             </div>
 
+            <DeleteRecordings target={wipe} onClose={() => setWipe(null)} />
             <ScanModal open={scanOpen} onClose={() => setScanOpen(false)} onPick={pickDevice} />
             <Modal open={removeOpen} onClose={() => setRemoveOpen(false)} title="Remover câmera?"
                 footer={<><button className="btn" onClick={() => setRemoveOpen(false)}>Cancelar</button><button className="btn btn-live" onClick={() => void remove()}>Remover</button></>}>

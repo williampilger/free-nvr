@@ -13,13 +13,15 @@
  *  - recorte: marcar início e fim (botões ou arrastando na régua, no computador) e exportar um MP4 (uma câmera) ou
  *    um ZIP (várias). O servidor monta o arquivo; a bandeja Exportações avisa quando ficar pronto;
  *  - gravações manuais do dia (protegidas da limpeza): ir, exportar e, para o administrador, tirar a proteção.
+ * 2026.12.21 - Recorte também exclui (admin): o mesmo início/fim e câmeras, com prévia do que some. "Dia inteiro" marca o
+ *   dia todo de uma vez.
  * URL: ?cameras=1,3&t=ISO (recarregar ou mandar o link abre no mesmo ponto). ?camera=1 também vale.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
     MdCalendarMonth, MdChevronLeft, MdChevronRight, MdContentCut, MdForward30, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay30,
-    MdShield, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp,
+    MdDeleteForever, MdShield, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp,
 } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import { EXPORT_MAX_HOURS, formatDate, formatTime, toDateKey, type CameraInfo, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
@@ -30,6 +32,7 @@ import { useMotionOverlayPref } from '@/components/MotionOverlay';
 import { toggleFullscreen } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
 import { Checkbox, Empty, Modal, Segmented, Spinner, useConfirm } from '@/components/ui';
+import DeleteRecordings, { type DeleteRecordingsTarget } from '@/components/DeleteRecordings';
 import { useDesktop } from '@/components/useMediaQuery';
 import { segmentAt } from '@/lib/segments';
 import PlaybackTile from './PlaybackTile';
@@ -75,6 +78,7 @@ export default function RecordingsView() {
     const [gap, setGap] = useState<Gap | null>(null);
     const [cut, setCut] = useState<Cut>({ on: false, s: null, e: null, ids: [] });
     const [calOpen, setCalOpen] = useState(false);
+    const [toDelete, setToDelete] = useState<DeleteRecordingsTarget | null>(null);
     const pendingSeek = useRef<number | null>(t0 && !Number.isNaN(t0) ? t0 : null);
     const grid = useRef<HTMLDivElement>(null);
 
@@ -238,6 +242,20 @@ export default function RecordingsView() {
         if (!cut.ids.length) { toast.error('Escolha pelo menos uma câmera'); return; }
         if (await doExport(cut.ids, cutRange.s, cutRange.e)) setCut({ on: false, s: null, e: null, ids: [] });
     };
+    const wholeDay = () => {
+        const s = day.getTime();
+        const e = Math.min(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime(), Date.now());
+        setCut(c => ({ ...c, s, e }));
+    };
+    const deleteCut = () => {
+        if (!cutRange || !cut.ids.length || !cams) return;
+        const full = cutRange.s === day.getTime() && cutRange.e >= Math.min(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime(), Date.now()) - 1000;
+        setToDelete({
+            cameras: cut.ids.map(id => ({ id, name: cams.find(c => c.id === id)?.name ?? `#${id}` })),
+            startAt: cutRange.s, endAt: cutRange.e,
+            what: full ? `Todo o dia ${formatDate(cutRange.s)}` : `${formatDate(cutRange.s)}, das ${formatTime(cutRange.s)} às ${formatTime(cutRange.e)}`,
+        });
+    };
     const unprotect = async (e: EventInfo) => {
         if (!(await confirm('Tirar a proteção?', <>A gravação manual de <b>{e.cameraName}</b> ({formatTime(e.startAt)} - {e.endAt ? formatTime(e.endAt) : 'agora'}) volta a seguir a limpeza normal e pode ser apagada.</>, { danger: true, ok: 'Tirar a proteção' }))) return;
         if ((await API.events.removeManual(e.id)).success) void load();
@@ -274,7 +292,7 @@ export default function RecordingsView() {
             <button className="ctl" onClick={() => goEvent(nextEvent)} disabled={!nextEvent} title="Próximo movimento"><MdSkipNext /></button>
             <button className={`ctl ${audio ? 'ctl-on' : ''}`} onClick={() => setAudio(a => !a)} title={audio ? 'Tirar o som' : 'Ligar o som'}>{audio ? <MdVolumeUp /> : <MdVolumeOff />}</button>
             <button className="ctl" onClick={() => toggleFullscreen(grid.current)} title="Tela cheia"><MdFullscreen /></button>
-            <button className={`ctl ${cut.on ? 'ctl-on' : ''}`} onClick={() => (cut.on ? setCut({ on: false, s: null, e: null, ids: [] }) : startCut())} title="Recortar para exportar"><MdContentCut /></button>
+            <button className={`ctl ${cut.on ? 'ctl-on' : ''}`} onClick={() => (cut.on ? setCut({ on: false, s: null, e: null, ids: [] }) : startCut())} title={admin ? 'Recortar para exportar ou excluir' : 'Recortar para exportar'}><MdContentCut /></button>
             {selected.some(id => data[id]?.motionLog) && (
                 <button className={`ctl ${showMotion ? 'ctl-on' : ''}`} onClick={() => setShowMotion(!showMotion)} aria-pressed={showMotion}
                     title={showMotion ? 'Esconder onde o detector viu movimento' : 'Mostrar onde o detector viu movimento (registro do movimento)'}><MdGridOn /></button>
@@ -298,12 +316,13 @@ export default function RecordingsView() {
     const cutPanel = cut.on && (
         <div className="panel flex flex-col gap-2 p-3">
             <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold">Recortar para exportar</span>
+                <span className="font-semibold">{admin ? 'Recortar para exportar ou excluir' : 'Recortar para exportar'}</span>
                 <span className="text-[12px] text-ink-muted">{desktop ? 'Arraste na linha do tempo, ou marque o início e o fim no ponto que está tocando.' : 'Leve a agulha ao ponto e marque o início; depois o fim.'}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
                 <button className="btn btn-xs" disabled={pos === null} onClick={() => setCut(c => ({ ...c, s: pos, e: c.e !== null && pos !== null && c.e <= pos ? null : c.e }))}>Início aqui</button>
                 <button className="btn btn-xs" disabled={pos === null || cut.s === null || pos <= cut.s} onClick={() => setCut(c => ({ ...c, e: pos }))}>Fim aqui</button>
+                <button className="btn btn-xs" onClick={wholeDay}>Dia inteiro</button>
                 <span className="tabular-nums text-[13px]">
                     {cut.s !== null ? formatTime(cut.s) : '--:--:--'} até {cut.e !== null ? formatTime(cut.e) : '--:--:--'}
                     {cutRange && <span className="text-ink-muted"> ({Math.round((cutRange.e - cutRange.s) / 1000)} s)</span>}
@@ -319,6 +338,11 @@ export default function RecordingsView() {
                 <button className="btn btn-primary btn-xs" disabled={!cutRange || !cut.ids.length} onClick={() => void exportCut()}>
                     Exportar {cut.ids.length > 1 ? `${cut.ids.length} câmeras (ZIP)` : '(MP4)'}
                 </button>
+                {admin && (
+                    <button className="btn btn-danger btn-xs" disabled={!cutRange || !cut.ids.length} onClick={deleteCut}>
+                        <MdDeleteForever /> Excluir
+                    </button>
+                )}
                 <button className="btn btn-ghost btn-xs" onClick={() => setCut({ on: false, s: null, e: null, ids: [] })}>Cancelar</button>
             </div>
         </div>
@@ -374,6 +398,7 @@ export default function RecordingsView() {
         return (
             <>
                 {confirmNode}
+                <DeleteRecordings target={toDelete} onClose={() => setToDelete(null)} onDone={() => { setCut({ on: false, s: null, e: null, ids: [] }); void load(); }} />
                 <div className="grid grid-cols-[264px_minmax(0,1fr)] gap-4">
                     <aside className="flex flex-col gap-3">
                         <div className="panel p-3"><Calendar value={dayKey} onChange={changeDay} cameraIds={selected} /></div>
@@ -395,6 +420,7 @@ export default function RecordingsView() {
     return (
         <>
             {confirmNode}
+            <DeleteRecordings target={toDelete} onClose={() => setToDelete(null)} onDone={() => { setCut({ on: false, s: null, e: null, ids: [] }); void load(); }} />
             <div className="-mx-4 -mt-5 flex flex-col gap-3">
                 {tiles}
                 <div className="flex flex-col gap-3 px-3">

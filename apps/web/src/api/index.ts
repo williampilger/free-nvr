@@ -9,6 +9,7 @@
  * Vídeo (ao vivo e gravado) e fotos não passam por aqui: são URLs usadas direto no <video>/<img> (ver `urls`).
  * 2026.12.21 - PTZ (joystick, posição padrão/limites, testar)
  * 2026.12.21 - Avisos por push, modo do alarme, luz/sirene, descobrir recursos da câmera
+ * 2026.12.21 - Excluir gravações (recordings.remove)
  */
 import { toast } from 'react-toastify';
 import { withBase } from '@/lib/basePath';
@@ -16,6 +17,7 @@ import {
     cleanMsg, type AppState, type BackupFileInfo, type CameraDetail, type CameraInfo, type CameraSaveData, type CameraTestResult, type DeviceSessionInfo,
     type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type OutageInfo, type AlarmMode, type CameraFeatures, type PushDeviceInfo, type PushSubscribeData, type PtzCaps, type PtzCommandInput, type PtzSetup, type PtzStateInfo, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
     type SystemInfo, type UserInfo, type UserSaveData,
+    type RecordingsDeleteData, type RecordingsDeleteResult,
 } from '@nvr/shared';
 
 export type resultType<T> = { conex: boolean, reqStat: number, success: boolean, data: T, msg: string };
@@ -154,6 +156,8 @@ const API = {
     recordings: {
         /** dias (a partir da meia-noite local `start`) com gravação de alguma das câmeras */
         days: (cameraIds: number[], start: Date, days: number, signal?: AbortSignal) => basicFetch<RecordingDays>('GET', `recordings/days?cameraIds=${cameraIds.join(',')}&start=${start.getTime()}&days=${days}`, undefined, { signal, alertError: false }),
+        /** 🔐 admin - dryRun: só conta o que sumiria */
+        remove: (data: RecordingsDeleteData) => basicFetch<{ result: RecordingsDeleteResult }>('POST', 'recordings/delete', data),
     },
     events: {
         /** labels: "person,vehicle" (vazio = todos) */

@@ -81,6 +81,10 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 - Push (`packages/db/src/push.ts`, sem dependência): VAPID ES256 (chaves P-256 em `_vapid`), carga criptografada aes128gcm (RFC 8291). `PushSubscription` por aparelho, ligada à sessão (desconectar apaga); 404/410 ou mais de 20 falhas apagam a inscrição. O service worker (`public/sw.js`) mostra a notificação e, com o app aberto, avisa a página (`AlarmListener`: sirene WebAudio + tela de alarme).
 - Luz/sirene (`packages/db/src/extras.ts`): `SendAuxiliaryCommand` ou `SetRelayOutputState` pelo ONVIF, com desligamento automático. A web chama direto (botões do ao vivo); o recorder chama no alarme. Falar: WebRTC do go2rtc com `microphone` (backchannel RTSP da câmera).
 
+## Excluir gravações (admin)
+
+`POST /api/recordings/delete` (`apps/web/src/server/recordings.ts`), com `dryRun` para a prévia. Apaga os trechos (arquivo + linha) que encostam no intervalo, os eventos de movimento cujo vídeo sumiu (com a foto) e as horas inteiras do registro do movimento; trechos `keep` e gravações manuais só com `includeProtected`. Recusa se houver exportação `pending/waiting/running` no mesmo período e câmera (o recorder está lendo os arquivos). É a web que apaga (mesma pasta montada); o recorder só indexa arquivos novos, então não traz nada de volta. O trecho aberto (ainda não indexado) fica.
+
 ## Limpeza (a cada minuto)
 
 1. Câmera removida com "apagar as gravações": tudo dela, já.

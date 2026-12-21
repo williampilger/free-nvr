@@ -5,6 +5,7 @@
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  * 2026.12.21 - PTZ: CameraInfo.ptz (resumo para quem vê) e CameraDetail.ptzConfig (admin)
  * 2026.12.21 - Zonas, avisos, alarme, luz/sirene/falar
+ * 2026.12.21 - RecordingsDeleteResult (excluir gravações)
  */
 import type { DetectMode, ObjectLabel, OutageKind, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
@@ -175,3 +176,19 @@ export type SystemInfo = {
 };
 
 export type BackupFileInfo = { name: string, sizeBytes: number, createdAt: string, auto: boolean };
+
+/** o que a exclusão de gravações apagou (ou apagaria, na prévia) */
+export interface RecordingsDeleteResult {
+    /** arquivos de vídeo (trechos) */
+    segments: number
+    bytes: number
+    /** eventos de movimento (com a foto) */
+    events: number
+    /** gravações manuais apagadas (só com includeProtected) */
+    manual: number
+    /** trechos protegidos (gravação manual) que ficaram por não ter marcado "incluir" */
+    protectedKept: number
+    /** o que sai de fato: os trechos são arquivos inteiros (alguns minutos), então pode passar um pouco das pontas */
+    from: string | null
+    to: string | null
+}
