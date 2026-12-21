@@ -5,6 +5,7 @@
  * 2026.12.21 - Cliente ONVIF do PTZ (packages/db/src/onvif.ts) contra uma câmera falsa: senha (digest com o relógio
  *   da câmera), endereços informados com IP interno, perfil com PTZ, mover/parar/posição, erros em linguagem de gente
  * 2026.12.21 - HTTP torto (Yoosee): fim de linha só com \n, sem Content-Length, chunked
+ * 2026.12.21 - câmera que fecha no relógio e exige o cabeçalho wsse: (formato do go2rtc)
  * 2026.12.21 - pedido num pacote só, sem Connection: close (a Yoosee lê só o primeiro pacote)
  */
 import crypto from 'node:crypto';
@@ -39,7 +40,7 @@ beforeAll(async () => {
         let body = '';
         req.on('data', c => { body += c; });
         req.on('end', () => {
-            const op = /<s:Body><(?:\w+:)?(\w+)/.exec(body)?.[1] ?? '?';
+            const op = /<s:Body>\s*<(?:\w+:)?(\w+)/.exec(body)?.[1] ?? '?';
             calls.push(`${req.url} ${op}`);
             const send = (xml: string, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/soap+xml' }); res.end(xml); };
             if (op === 'GetSystemDateAndTime') {
@@ -135,6 +136,29 @@ describe('ONVIF PTZ', () => {
         expect(b.text).toBe('<ok>2</ok>');
         srv.close();
         await expect(httpPostLenient('http://127.0.0.1:1/x', 'text/xml', '', 2000)).rejects.toThrow(/recusou a conexão/);
+    });
+
+    it('câmera estilo Yoosee: fecha no pedido do relógio e sem <wsse:Username>, e mesmo assim conecta', async () => {
+        const seen: string[] = [];
+        const srv = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', c => { body += c; });
+            req.on('end', () => {
+                const op = /<s:Body>\s*<(?:\w+:)?(\w+)/.exec(body)?.[1] ?? '?';
+                seen.push(op);
+                if (op === 'GetSystemDateAndTime' || !body.includes('<wsse:Username>admin</wsse:Username>')) return req.socket.destroy();
+                res.writeHead(200, { 'Content-Type': 'application/soap+xml' });
+                if (op === 'GetCapabilities') return res.end(env('<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media><tt:XAddr>http://192.168.1.5:5000/onvif/Media</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>'));
+                if (op === 'GetProfiles') return res.end(env('<trt:GetProfilesResponse><trt:Profiles token="IPCProfilesToken0"><tt:Name>stream0</tt:Name><tt:PTZConfiguration token="ptz"/></trt:Profiles></trt:GetProfilesResponse>'));
+                res.end(env('<x/>'));
+            });
+        });
+        await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()));
+        const p = (srv.address() as AddressInfo).port;
+        const c = await OnvifPtz.connect({ host: '127.0.0.1', port: p, user: 'admin', password: '' });
+        expect(c.info.profileToken).toBe('IPCProfilesToken0');
+        expect(seen.slice(0, 3)).toEqual(['GetSystemDateAndTime', 'GetCapabilities', 'GetProfiles']);
+        srv.close();
     });
 
     it('servidor que lê um pacote só (Yoosee): pedido inteiro no primeiro pacote; resposta sem Content-Length e conexão aberta', async () => {

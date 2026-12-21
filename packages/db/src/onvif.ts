@@ -9,6 +9,8 @@
  * tempo, e câmera barata costuma estar com o relógio errado), endereços dos serviços, perfil com PTZ, nós (o que
  * ela suporta), mover contínuo / parar / posição / ir para posição / Home / presets.
  * ⚠️ A senha nunca vai para mensagem de erro nem para log.
+ * 2026.12.21 - Envelope e cabeçalho de senha no formato do go2rtc (wsse:/wsu:, namespaces no corpo); falha no relógio
+ *   da câmera (GetSystemDateAndTime) não derruba mais a conexão.
  * 2026.12.21 - Yoosee fechava a conexão sem responder: cabeçalho e corpo iam em dois pacotes e o servidor dela só lê o
  *   primeiro. Agora vai tudo num write, com os cabeçalhos do cliente Go (o go2rtc funciona com ela).
  * 2026.12.21 - HTTP feito à mão (socket), tolerante: o servidor ONVIF da Yoosee responde um HTTP que o fetch do Node
@@ -35,6 +37,7 @@ const NS = [
     'xmlns:tmd="http://www.onvif.org/ver10/deviceIO/wsdl"',
     'xmlns:tt="http://www.onvif.org/ver10/schema"',
 ].join(' ');
+const NS_BODY = NS.replace('xmlns:s="http://www.w3.org/2003/05/soap-envelope" ', '');
 
 const esc = (s: string) => s.replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '\'': '&apos;', '"': '&quot;' }[c]!));
 const num = (v: number) => (Math.round(v * 1000) / 1000).toString();
@@ -61,12 +64,13 @@ function security(user: string, password: string, offsetMs: number) {
     const nonce = crypto.randomBytes(16);
     const created = new Date(Date.now() + offsetMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
     const digest = crypto.createHash('sha1').update(Buffer.concat([nonce, Buffer.from(created), Buffer.from(password)])).digest('base64');
-    return '<s:Header><Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">'
-        + `<UsernameToken><Username>${esc(user)}</Username>`
-        + `<Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">${digest}</Password>`
-        + `<Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">${nonce.toString('base64')}</Nonce>`
-        + `<Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">${created}</Created>`
-        + '</UsernameToken></Security></s:Header>';
+    // mesmo formato do go2rtc (prefixos wsse:/wsu:): servidores ONVIF simples (Yoosee) procuram esses nomes no texto
+    return '<s:Header>\n<wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">\n'
+        + `<wsse:UsernameToken>\n<wsse:Username>${esc(user)}</wsse:Username>\n`
+        + `<wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">${digest}</wsse:Password>\n`
+        + `<wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">${nonce.toString('base64')}</wsse:Nonce>\n`
+        + `<wsu:Created>${created}</wsu:Created>\n`
+        + '</wsse:UsernameToken>\n</wsse:Security>\n</s:Header>\n';
 }
 
 /** decodifica corpo "chunked" (tolerante: para no que conseguir) */
@@ -151,8 +155,14 @@ export function httpPostLenient(url: string, contentType: string, body: string, 
 }
 
 async function soap(url: string, body: string, auth: { user: string, password: string, offsetMs: number } | null, timeoutMs = 4000): Promise<string> {
-    const env = `<?xml version="1.0" encoding="UTF-8"?><s:Envelope ${NS}>${auth ? security(auth.user, auth.password, auth.offsetMs) : ''}<s:Body>${body}</s:Body></s:Envelope>`;
-    const res = await httpPostLenient(url, 'application/soap+xml;charset=utf-8', env, timeoutMs);
+    // envelope como o do go2rtc (que a Yoosee aceita): só xmlns:s no Envelope; os outros prefixos declarados no elemento do corpo
+    const inner = body.replace(/^<([\w-]+:[\w-]+)/, (_, tag: string) => `<${tag} ${NS_BODY}`);
+    const env = `<?xml version="1.0" encoding="UTF-8"?>\n<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">\n${auth ? security(auth.user, auth.password, auth.offsetMs) : ''}<s:Body>\n${inner}\n</s:Body>\n</s:Envelope>`;
+    const action = /^<[\w-]+:([\w-]+)/.exec(body)?.[1] ?? '?';
+    const res = await httpPostLenient(url, 'application/soap+xml;charset=utf-8', env, timeoutMs).catch((e: unknown) => {
+        // diz em qual pedido parou (ajuda a saber o que a câmera não aceita)
+        throw e instanceof OnvifError ? new OnvifError(`${e.message}, no pedido ${action}`, e.kind) : e;
+    });
     const text = res.text;
     const ok = res.status >= 200 && res.status < 300;
     if (!ok || /<(?:[\w.-]+:)?Fault\b/.test(text)) {
@@ -204,18 +214,16 @@ export class OnvifPtz {
     static async connect(t: OnvifTarget, requirePtz = true): Promise<OnvifPtz> {
         const c = new OnvifPtz(t);
         const device = `${c.base}/onvif/device_service`;
-        // relógio da câmera (sem senha)
+        // relógio da câmera (para o carimbo da senha). Não é fatal: a Yoosee fecha a conexão neste pedido e o go2rtc nem o faz
         try {
-            const x = await soap(device, '<tds:GetSystemDateAndTime/>', null);
+            const x = await soap(device, '<tds:GetSystemDateAndTime/>', c.auth);
             const utc = xmlTag(x, 'UTCDateTime');
             if (utc) {
                 const n = (k: string) => Number(xmlTag(utc, k) ?? NaN);
                 const cam = Date.UTC(n('Year'), n('Month') - 1, n('Day'), n('Hour'), n('Minute'), n('Second'));
                 if (Number.isFinite(cam)) c.offsetMs = cam - Date.now();
             }
-        } catch (e) {
-            if ((e as OnvifError).kind === 'network') throw e;
-        }
+        } catch { /* segue com o relógio daqui */ }
         // endereços dos serviços
         let mediaUrl = `${c.base}/onvif/media_service`, ptzUrl = `${c.base}/onvif/ptz_service`, ioUrl: string | null = null;
         try {
