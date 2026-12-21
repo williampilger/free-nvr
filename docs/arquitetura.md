@@ -35,6 +35,7 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 - WAL + `busy_timeout`: web e recorder escrevem ao mesmo tempo sem travar.
 - `Setting` guarda os ajustes da tela e, com chave começando em `_`, o estado interno (`_configRev`, `_recorder`, `_disk`, `_lastAutoBackup`).
 - **A web nunca fala com o recorder diretamente.** Ela grava no banco e incrementa `_configRev`; o recorder confere a cada 2 s e aplica. A situação das câmeras volta pelo banco (`CameraStatus`, a cada 5 s, ou quando muda).
+- `Outage` guarda o histórico de quando não houve imagem: `camera` (a câmera ficou mais de 20 s sem mandar imagem nenhuma) e `system` (o recorder esteve parado: do último pulso `_recorder.lastSeenAt` até ele voltar). A linha do tempo mostra listrado.
 
 ## Câmeras no go2rtc
 

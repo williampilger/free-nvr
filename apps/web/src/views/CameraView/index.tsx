@@ -19,11 +19,13 @@
  *
  * 2026.12.20 - Registro do movimento (quando a câmera tem): desenhado por cima da gravação (MotionOverlay), com botão
  *   para mostrar/esconder (lembrado no aparelho).
+ * 2026.12.21 - Quedas: a linha do tempo mostra listrado quando a câmera ficou sem imagem ou o gravador parou, e o
+ *   horário sem gravação dentro de uma queda diz isso (em vez de só "Sem gravação neste horário").
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdForward10, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
 import { toast } from 'react-toastify';
-import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type SegmentInfo } from '@nvr/shared';
+import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
 import LivePlayer, { toggleFullscreen, type LiveState } from '@/components/LivePlayer';
 import MotionOverlay, { useMotionOverlayPref } from '@/components/MotionOverlay';
@@ -31,7 +33,7 @@ import { LabelChip } from '@/components/ObjectLabel';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
 import { useDesktop } from '@/components/useMediaQuery';
-import { segmentIndexAt } from '@/lib/segments';
+import { outageAt, outageNotice, segmentIndexAt } from '@/lib/segments';
 import { Segmented } from '@/components/ui';
 
 const RATES = [1, 2, 4, 8] as const;
@@ -83,7 +85,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     const [dayKey, setDayKey] = useState(() => toDateKey(initialTime ?? Date.now()));
     const day = useMemo(() => dayOf(dayKey), [dayKey]);
     const isToday = dayKey === toDateKey(Date.now());
-    const [data, setData] = useState<{ segments: SegmentInfo[], events: EventInfo[], motionLog?: boolean }>({ segments: [], events: [] });
+    const [data, setData] = useState<{ segments: SegmentInfo[], events: EventInfo[], outages?: OutageInfo[], motionLog?: boolean }>({ segments: [], events: [] });
     const [showMotion, setShowMotion] = useMotionOverlayPref();
     const [loading, setLoading] = useState(true);
     const [live, setLive] = useState(allowLive && !initialTime);
@@ -105,6 +107,8 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     const [slow, setSlow] = useState(false);
 
     const segs = data.segments;
+    /** horário sem gravação que caiu numa queda (câmera sem imagem / gravador parado) */
+    const gapOutage = gap ? outageAt(data.outages, gap.at) : undefined;
 
     // ─── dados do dia ───────────────────────────────────────────────────────
     const load = useCallback(async (signal?: AbortSignal) => {
@@ -293,10 +297,10 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                         getVideoSize={() => { const v = video.current; return v && v.videoWidth ? [v.videoWidth, v.videoHeight] : null; }} />
                 )}
                 {!live && gap && (
-                    <Overlay title="Sem gravação neste horário" icon
-                        detail={gap.next
+                    <Overlay title={gapOutage ? outageNotice(gapOutage).title : 'Sem gravação neste horário'} icon
+                        detail={(gapOutage ? `${outageNotice(gapOutage).detail} ` : '') + (gap.next
                             ? (gap.auto ? `Pulando para a próxima gravação, às ${formatTime(gap.next.startAt)}...` : `A próxima gravação começa às ${formatTime(gap.next.startAt)}.`)
-                            : 'Não há gravação depois deste horário neste dia.'}>
+                            : 'Não há gravação depois deste horário neste dia.')}>
                         {gap.next && !gap.auto && <button className="btn btn-xs" onClick={() => seek(new Date(gap.next!.startAt).getTime())}>Ir para {formatTime(gap.next.startAt)}</button>}
                         {allowLive && isToday && <button className="btn btn-live btn-xs" onClick={goLive}>Ao vivo</button>}
                     </Overlay>
@@ -363,7 +367,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     <button className="btn btn-ghost btn-xs" onClick={() => shiftDay(1)} disabled={isToday} aria-label="Próximo dia"><MdChevronRight className="text-lg" /></button>
                     <span className="ml-auto text-[12px] text-ink-muted">{data.events.length} movimento(s)</span>
                 </div>
-                <Timeline day={day} rows={[{ id: cameraId, segments: segs, events: data.events }]} position={live ? null : position} live={live && isToday} onSeek={seek} mode={desktop ? 'nvr' : 'app'} />
+                <Timeline day={day} rows={[{ id: cameraId, segments: segs, events: data.events, outages: data.outages }]} position={live ? null : position} live={live && isToday} onSeek={seek} mode={desktop ? 'nvr' : 'app'} />
             </div>
 
             {/* movimentos do dia */}

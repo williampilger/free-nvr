@@ -44,6 +44,8 @@
  *   <gravações>/<id>/motionlog (motionlog.ts); a web desenha por cima da gravação.
  * MANUAL (2026.12.16): o botão Gravar do ao vivo abre um evento "manual". Enquanto ele está aberto a gravação roda
  *   mesmo no modo "não gravar", e os trechos dentro dele ficam protegidos (keep): a limpeza não apaga.
+ * QUEDAS (2026.12.21): sem imagem nenhuma (gravadores e olheiro) por 20 s, a queda vai para a tabela outages
+ *   (outage.ts) e aparece listrada na linha do tempo; fecha quando a imagem volta ou a câmera para.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -57,6 +59,7 @@ import LogSystem from './log';
 import { Judge, Stationary } from './judge';
 import { MotionDetector, type MotionChange } from './motion';
 import { MotionLogWriter, traceEntry } from './motionlog';
+import { dbOutageStore, OutageTracker } from './outage';
 import { qualityOfFile, StreamRecorder, utcDay } from './stream-recorder';
 import { coveredBy } from './timeline';
 
@@ -208,9 +211,13 @@ export class CameraWorker {
     /** desde quando é preciso gravar (carência para "conectando") */
     private recWantedSince = 0;
     private controlling = false;
+    /** queda (sem imagem nenhuma) em andamento */
+    private outage: OutageTracker;
     status: CamStatus = { state: 'connecting', recording: false, motion: false, error: null, lastSegmentAt: null };
 
-    constructor(public cfg: CamConfig) { }
+    constructor(public cfg: CamConfig) {
+        this.outage = new OutageTracker(dbOutageStore(cfg.id));
+    }
 
     get id() { return this.cfg.id; }
     /** algum gravador está rodando (o arquivo mais novo ainda está aberto) */
@@ -267,6 +274,7 @@ export class CameraWorker {
         await this.endMotion(this.detector?.flush() ?? null);
         await this.motionLog?.close();
         await this.indexSegments(true);
+        await this.outage.close().catch(e => LogSystem.error(261221100101, `fechar a queda da câmera: ${(e as Error).message}`, { cameraId: this.id }));
     }
 
     // ─── Gravação: qual imagem grava ────────────────────────────────────────
@@ -720,5 +728,17 @@ export class CameraWorker {
         // depois o que não teve movimento: aí só é REC durante o movimento (o detector já inclui os segundos depois).
         const kept = this.cfg.manual || this.cfg.recordMode !== 'events' || this.status.motion;
         this.status = { state, recording: recordingNow && kept, motion: this.status.motion, error, lastSegmentAt: this.lastSegmentAt };
+
+        // queda: nenhuma imagem chegando (o olheiro fica sempre ligado, então vale até sem gravar)
+        const hasImage = recordingNow || (!!this.mot?.running && now - this.lastFrameAt < 15_000);
+        const reason = error ?? (this.motError ? `Sem imagem: ${this.motError}` : null);
+        try {
+            const was = this.outage.isOpen;
+            await this.outage.update(now, hasImage, reason);
+            if (!was && this.outage.isOpen) LogSystem.warn(261221100102, `câmera sem imagem${reason ? `: ${reason}` : ''}`, { cameraId: this.id });
+            if (was && !this.outage.isOpen) LogSystem.info(261221100103, 'câmera voltou a mandar imagem', { cameraId: this.id });
+        } catch (e) {
+            LogSystem.error(261221100104, `registrar a queda da câmera: ${(e as Error).message}`, { cameraId: this.id });
+        }
     }
 }

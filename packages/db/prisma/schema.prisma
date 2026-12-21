@@ -12,6 +12,7 @@
 // - Enums espelhados em packages/shared/src/enums.ts (valores em minúsculas, iguais aos do front).
 //
 // 2026.12.14 - Inicial: usuários, sessões, câmeras, segmentos gravados, eventos de movimento, ajustes
+// 2026.12.21 - Quedas (outages): quando a câmera ficou sem imagem ou o gravador esteve parado
 // ─────────────────────────────────────────────────────────────────────────────
 
 generator client {
@@ -62,6 +63,14 @@ enum EventType {
   motion
   /// gravação manual (botão Gravar do ao vivo): os trechos dentro dela ficam protegidos da limpeza
   manual
+}
+
+/// 2026.12.21 - Por que não houve imagem num período
+enum OutageKind {
+  /// a câmera não mandou imagem nenhuma (nem principal, nem secundária): desligada, sem rede, travada...
+  camera
+  /// o gravador esteve parado (máquina desligada, container parado, queda): vale para todas as câmeras
+  system
 }
 
 enum ExportStatus {
@@ -167,6 +176,7 @@ model Camera {
 
   Segments Segment[]
   Events   Event[]
+  Outages  Outage[]
   Status   CameraStatus?
   Users    UserCamera[]
 
@@ -237,6 +247,27 @@ model Event {
   @@index([cameraId, startAt])
   @@index([startAt])
   @@map("events")
+}
+
+/// 2026.12.21 - Período sem imagem, escrito pelo recorder (outage.ts). A linha do tempo mostra listrado.
+/// kind = camera: da câmera `cameraId`, aberto depois de ~20 s sem imagem nenhuma. kind = system: cameraId null, do
+/// último pulso do recorder até ele voltar. Some com a retenção.
+model Outage {
+  id       Int        @id @default(autoincrement())
+  /// null = system (todas as câmeras)
+  cameraId Int?       @map("camera_id")
+  kind     OutageKind @default(camera)
+  startAt  DateTime   @map("start_at")
+  /// null = ainda sem imagem
+  endAt    DateTime?  @map("end_at")
+  /// o erro que o gravador via (mensagem para quem usa)
+  reason   String?
+
+  Camera Camera? @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+
+  @@index([cameraId, startAt])
+  @@index([startAt])
+  @@map("outages")
 }
 
 // ─── Ajustes ─────────────────────────────────────────────────────────────────

@@ -12,12 +12,15 @@
  * Uma linha por câmera: azul = gravado, cinza-azulado = gravado pela imagem secundária (a principal faltou),
  * laranja = movimento, vermelho = gravação manual (protegida).
  * Trechos vizinhos (folga < 5 s) viram um bloco só: um dia de gravação contínua são ~1440 arquivos.
+ * 2026.12.21 - Quedas, listradas: vermelho = câmera sem imagem, cinza = gravador parado (passar o mouse diz o motivo).
+ *   Um buraco liso continua sendo "não gravou" (modo só com movimento, ou gravação desligada) com a câmera no ar.
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { MdRemove, MdAdd } from 'react-icons/md';
-import { formatDate, formatTime, pad2, type EventInfo, type SegmentInfo } from '@nvr/shared';
+import { formatDate, formatTime, OUTAGE_KIND_LABEL, pad2, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
 
 type Range = { s: number, e: number };
+type OutageBlock = Range & { kind: OutageInfo['kind'], reason: string | null, open: boolean };
 
 function merge(items: Range[], gapMs: number): Range[] {
     const out: Range[] = [];
@@ -29,7 +32,7 @@ function merge(items: Range[], gapMs: number): Range[] {
     return out;
 }
 
-export type TimelineRow = { id: number | string, label?: string, segments: SegmentInfo[], events: EventInfo[] };
+export type TimelineRow = { id: number | string, label?: string, segments: SegmentInfo[], events: EventInfo[], outages?: OutageInfo[] };
 export type TimelineMode = 'nvr' | 'app';
 
 type Props = {
@@ -132,7 +135,10 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
             ...r.events.filter(e => e.type === 'manual').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })),
         ], 5000),
         motion: merge(r.events.filter(e => e.type === 'motion').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })), 2000),
+        outages: (r.outages ?? []).map((o): OutageBlock => ({ s: new Date(o.startAt).getTime(), e: o.endAt ? new Date(o.endAt).getTime() : Date.now(), kind: o.kind, reason: o.reason, open: !o.endAt })),
     })), [rows]);
+    const outageKinds = useMemo(() => new Set(rowBlocks.flatMap(r => r.outages.map(o => o.kind))), [rowBlocks]);
+    const outageTitle = (o: OutageBlock) => `${OUTAGE_KIND_LABEL[o.kind]}: ${formatTime(o.s, false)} - ${o.open ? 'agora' : formatTime(o.e, false)}${o.reason ? `\n${o.reason}` : ''}`;
 
     const ticks = useMemo(() => {
         const maxLabels = Math.max(3, Math.floor(width / 64));
@@ -246,6 +252,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 <div className="flex flex-col gap-px py-1">
                     {rowBlocks.map(r => (
                         <div key={r.id} className={`relative ${rowH}`}>
+                            {r.outages.filter(inView).map(b => <div key={`o${b.s}`} className={`absolute inset-y-0.5 rounded-[3px] ${b.kind === 'system' ? 'tl-down' : 'tl-offline'}`} style={blockStyle(b)} title={outageTitle(b)} />)}
                             {r.sub.filter(inView).map(b => <div key={`s${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-sub" style={blockStyle(b)} />)}
                             {r.rec.filter(inView).map(b => <div key={`r${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-rec" style={blockStyle(b)} />)}
                             {r.motion.filter(inView).map(b => <div key={`m${b.s}`} className="absolute bottom-0.5 h-1/3 rounded-[2px] bg-tl-motion" style={blockStyle(b)} />)}
@@ -287,6 +294,8 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-sub" /> Gravado pela secundária</span>
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-motion" /> Movimento</span>
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-manual" /> Manual (protegida)</span>
+                {outageKinds.has('camera') && <span className="inline-flex items-center gap-1"><span className="tl-offline inline-block h-2 w-3 rounded-sm" /> Câmera sem imagem</span>}
+                {outageKinds.has('system') && <span className="inline-flex items-center gap-1"><span className="tl-down inline-block h-2 w-3 rounded-sm" /> Gravador parado</span>}
                 {app ? <span>Arraste para escolher o horário · pinça para aproximar</span> : <span>{selecting ? 'Arraste para marcar o trecho' : 'Clique para ir · roda do mouse aproxima · arraste para deslocar'}</span>}
             </div>
         </div>

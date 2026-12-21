@@ -4,7 +4,7 @@
  *
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  */
-import type { DetectMode, ObjectLabel, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
+import type { DetectMode, ObjectLabel, OutageKind, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
 import type { Settings, SettingKey } from './settings';
 
@@ -67,6 +67,9 @@ export type CameraDetail = CameraInfo & {
 
 /** keep: protegido da limpeza (dentro de uma gravação manual) */
 export type SegmentInfo = { id: number, startAt: string, endAt: string, sizeBytes: number, hasMotion: boolean, keep: boolean, quality: Quality };
+
+/** 2026.12.21 - período sem imagem (endAt null = ainda sem imagem). reason: o erro que o gravador via */
+export type OutageInfo = { kind: OutageKind, startAt: string, endAt: string | null, reason: string | null };
 
 /** motion: movimento detectado | manual: gravação manual (endAt null = ainda gravando) */
 export type EventInfo = {

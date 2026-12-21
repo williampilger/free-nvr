@@ -14,6 +14,7 @@
  *   gravações manuais (eventos) também ficam. Só somem com a câmera removida com "apagar as gravações" ou quando a
  *   pessoa tira a proteção.
  * 2026.12.20 - Registro do movimento (<id>/motionlog/<dia>): os dias mais velhos que a retenção da câmera somem junto.
+ * 2026.12.21 - Quedas (outages): as da câmera somem com a retenção dela; as do gravador, com a maior retenção.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -103,7 +104,11 @@ export async function runRetention(settings: Settings) {
         }
         await deleteEvents(await prisma.event.findMany({ where: { cameraId: c.id, type: 'motion', startAt: { lt: cutoff } }, select: { id: true, snapshot: true } }));
         deleteOldMotionLogs(c.id, cutoff);
+        await prisma.outage.deleteMany({ where: { cameraId: c.id, endAt: { lt: cutoff } } });
     }
+    // quedas do gravador valem para todas as câmeras: ficam enquanto alguma ainda guarda aquele dia
+    const maxDays = Math.max(settings.retentionDays, ...cams.map(c => c.retentionDays ?? 0));
+    await prisma.outage.deleteMany({ where: { kind: 'system', endAt: { lt: new Date(now - maxDays * 86_400_000) } } });
 
     // 4. disco cheio
     let guard = 0;

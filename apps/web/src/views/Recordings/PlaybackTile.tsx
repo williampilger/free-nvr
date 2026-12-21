@@ -13,12 +13,13 @@
  * `seekN` muda a cada pulo pedido pela pessoa: aí TODOS vão para o ponto exato.
  * Sem gravação no horário: o quadro diz isso (nunca uma tela preta muda); arquivo com problema diz o motivo.
  * 2026.12.20 - `motionLog`: desenha o registro do movimento por cima (MotionOverlay).
+ * 2026.12.21 - Horário sem gravação dentro de uma queda diz "Câmera sem imagem" / "Gravador parado" e o período.
  */
 import { useEffect, useRef, useState } from 'react';
 import { MdFullscreen, MdFullscreenExit, MdVideocamOff } from 'react-icons/md';
-import type { CameraInfo, SegmentInfo } from '@nvr/shared';
+import type { CameraInfo, OutageInfo, SegmentInfo } from '@nvr/shared';
 import { urls } from '@/api';
-import { segmentAt } from '@/lib/segments';
+import { outageAt, outageNotice, segmentAt } from '@/lib/segments';
 import MotionOverlay from '@/components/MotionOverlay';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 
@@ -52,12 +53,14 @@ type Props = {
     onToggleMax?: () => void;
     /** desenhar o registro do movimento (a câmera tem e a pessoa quer ver) */
     motionLog?: boolean;
+    /** quedas do dia: horário sem gravação dentro de uma diz por quê */
+    outages?: OutageInfo[];
 };
 
 const startOf = (s: SegmentInfo) => new Date(s.startAt).getTime();
 const endOf = (s: SegmentInfo) => new Date(s.endAt).getTime();
 
-export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax, motionLog }: Props) {
+export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax, motionLog, outages }: Props) {
     const video = useRef<PlayerHandle | null>(null);
     /** tocando pelo decodificador do app (H.265 que o navegador não mostra) */
     const [soft, setSoft] = useState(false);
@@ -141,7 +144,7 @@ export default function PlaybackTile({ camera, segments, pos, seekN, playing, ra
                     getVideoSize={() => { const v = video.current; return v && v.videoWidth ? [v.videoWidth, v.videoHeight] : null; }} />
             )}
             {/* avisos: nunca uma tela preta muda */}
-            {pos !== null && !seg && <Notice title="Sem gravação neste horário" icon />}
+            {pos !== null && !seg && <Notice {...(outageAt(outages, pos) ? outageNotice(outageAt(outages, pos)!) : { title: 'Sem gravação neste horário' })} icon />}
             {pos === null && <Notice title="Escolha um horário na linha do tempo" />}
             {seg && state === 'novideo' && <Notice title="Este trecho não tem imagem" detail="O arquivo tem só áudio, ou este navegador não tem como decodificar o vídeo (sem WebGL/WebAssembly)." icon />}
             {seg && state === 'error' && <Notice title="Não foi possível tocar este trecho" detail={error ?? undefined} icon />}

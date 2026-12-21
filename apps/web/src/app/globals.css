@@ -63,6 +63,8 @@
     --color-tl-manual: #ff3b4e;                  /* gravação manual (protegida) */
     --color-tl-select: rgb(61 124 255 / .30);    /* trecho marcado para exportar */
     --color-tl-outside: rgb(0 0 0 / .45);        /* fora do dia / futuro */
+    --color-tl-offline: #b5525b;                 /* câmera sem imagem (listrado) */
+    --color-tl-down: #6b7180;                    /* gravador parado (listrado) */
 
     /* Marca do desenvolvedor (identidade william.pilger) - só no DevCredit */
     --color-dev-brand: #0b1020;
@@ -211,6 +213,10 @@ body {
 .live-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--color-live); animation: live-pulse 1.6s ease-in-out infinite; }
 
 /* área segura (iPhone com notch / barra de gestos) */
+/* linha do tempo: períodos sem imagem, listrados (não confundem com gravado nem com "só não gravou") */
+.tl-offline { background: repeating-linear-gradient(135deg, var(--color-tl-offline) 0 3px, transparent 3px 7px); }
+.tl-down { background: repeating-linear-gradient(135deg, var(--color-tl-down) 0 3px, transparent 3px 7px); }
+
 .pb-safe { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .pt-safe { padding-top: env(safe-area-inset-top); }
 

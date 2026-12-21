@@ -12,6 +12,7 @@
  *  - 10 s : pulso (_recorder) que a tela Sistema mostra
  *  - 3 s  : exportações pedidas na web (exports.ts), uma por vez
  * SIGTERM/SIGINT: fecha os arquivos que estão sendo gravados antes de sair (docker stop).
+ * 2026.12.21 - Ao iniciar, o tempo parado vira queda "system" (outage.ts); na saída, o pulso marca a hora exata.
  */
 import { dbReady, ensureDirs, getConfigRev, getInternal, getSettings, prisma, pruneBackups, setInternal, writeBackupFile } from '@nvr/db';
 import { NVR_VERSION, type Settings } from '@nvr/shared';
@@ -20,6 +21,7 @@ import { CameraWorker } from './camera';
 import { loadCameras, toSpecs } from './config';
 import { cleanupExports, processExports, resetRunningExports } from './exports';
 import { go2rtcAlive, reconcile, writeConfig } from './go2rtc';
+import { recoverAfterRestart } from './outage';
 import ENV from './env';
 import LogSystem from './log';
 import { diskUsage, runRetention } from './retention';
@@ -120,12 +122,19 @@ async function autoBackup() {
     }
 }
 
+/** pulso: a tela Sistema mostra, e o próximo início sabe até quando o gravador esteve de pé (queda "system") */
+const heartbeat = () => setInternal('_recorder', {
+    lastSeenAt: new Date().toISOString(), startedAt, version: NVR_VERSION,
+    ai: { available: objectDetector.available, error: objectDetector.error, avgMs: Math.round(objectDetector.avgMs) },
+});
+
 async function shutdown(sig: string) {
     if (stopping) return;
     stopping = true;
     LogSystem.info(261214150108, `${sig}: fechando as gravações...`);
     await Promise.all([...workers.values()].map(w => w.stop().catch(() => { })));
     await prisma.cameraStatus.updateMany({ data: { recording: false, motion: false, state: 'connecting', error: 'gravador reiniciando' } }).catch(() => { });
+    await heartbeat().catch(() => { });
     await prisma.$disconnect().catch(() => { });
     process.exit(0);
 }
@@ -140,6 +149,14 @@ settings = (await getSettings()).values;
 LogSystem.info(261214150109, `Free NVR recorder ${NVR_VERSION} iniciando`);
 for (let i = 0; i < 30 && !(await go2rtcAlive()); i++) await new Promise(r => setTimeout(r, 1000));
 await resetRunningExports();
+try {
+    const down = await recoverAfterRestart();
+    if (down !== null) LogSystem.warn(261221100105, `o gravador esteve parado por ${Math.round(down / 60_000)} min (marcado na linha do tempo de todas as câmeras)`);
+} catch (e) {
+    LogSystem.error(261221100106, `registrar o tempo parado: ${(e as Error).message}`);
+}
+// pulso já: se cair de novo antes do primeiro pulso, o próximo início não registra a mesma parada outra vez
+await heartbeat().catch(() => { });
 // a IA carrega antes das câmeras: o primeiro movimento já é identificado (falhou: grava todo movimento, sem rótulo)
 if (ENV.AI) await objectDetector.load(ENV.AI_MODEL, ENV.AI_THREADS || defaultAiThreads());
 else objectDetector.error = 'desligada (NVR_AI=off)';
@@ -159,7 +176,4 @@ every(5_000, statusTick);
 every(30_000, async () => { if (specs.length || rev >= 0) await reconcile(specs); });
 every(60_000, minuteTick);
 every(3_000, () => processExports(id => workers.get(id)?.isRecording ?? false));
-every(10_000, () => setInternal('_recorder', {
-    lastSeenAt: new Date().toISOString(), startedAt, version: NVR_VERSION,
-    ai: { available: objectDetector.available, error: objectDetector.error, avgMs: Math.round(objectDetector.avgMs) },
-}));
+every(10_000, heartbeat);

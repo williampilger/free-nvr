@@ -22,7 +22,7 @@ import {
     MdShield, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp,
 } from 'react-icons/md';
 import { toast } from 'react-toastify';
-import { EXPORT_MAX_HOURS, formatDate, formatTime, toDateKey, type CameraInfo, type EventInfo, type SegmentInfo } from '@nvr/shared';
+import { EXPORT_MAX_HOURS, formatDate, formatTime, toDateKey, type CameraInfo, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports } from '@/api';
 import { useIsAdmin } from '@/components/Account';
 import Calendar from '@/components/Calendar';
@@ -39,7 +39,7 @@ const RATES = [1, 2, 4, 8] as const;
 /** trechos com folga menor que isso tocam em sequência, sem aviso */
 const GAP_MS = 3000;
 
-type DayData = { segments: SegmentInfo[], events: EventInfo[], motionLog?: boolean };
+type DayData = { segments: SegmentInfo[], events: EventInfo[], outages?: OutageInfo[], motionLog?: boolean };
 type Gap = { at: number, next: number | null, auto: boolean };
 type Cut = { on: boolean, s: number | null, e: number | null, ids: number[] };
 
@@ -249,7 +249,7 @@ export default function RecordingsView() {
     const camName = (id: number) => cams.find(c => c.id === id)?.name ?? `#${id}`;
     const visible = maxId !== null && selected.includes(maxId) ? [maxId] : selected;
     const cols = visible.length === 1 ? 'grid-cols-1' : 'grid-cols-2';
-    const rows = selected.map(id => ({ id, label: camName(id), segments: segsOf(id), events: data[id]?.events ?? [] }));
+    const rows = selected.map(id => ({ id, label: camName(id), segments: segsOf(id), events: data[id]?.events ?? [], outages: data[id]?.outages }));
 
     const tiles = (
         <div ref={grid} className="mx-auto w-full bg-app" style={desktop ? { maxWidth: 'calc((100vh - 360px) * 16 / 9)' } : undefined}>
@@ -259,7 +259,7 @@ export default function RecordingsView() {
                         master={id === masterId} audio={audio && id === (masterId ?? selected[0])} hold={buffering}
                         onTime={t => setPos(t)} onEnded={onMasterEnded} onBuffering={setBuffering}
                         maximized={maxId === id} onToggleMax={selected.length > 1 ? () => setMaxId(m => (m === id ? null : id)) : undefined}
-                        motionLog={!!data[id]?.motionLog && showMotion} />
+                        motionLog={!!data[id]?.motionLog && showMotion} outages={data[id]?.outages} />
                 ))}
             </div>
         </div>

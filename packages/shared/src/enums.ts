@@ -63,6 +63,15 @@ export const STREAM_MODE_HINT: Record<StreamMode, string> = {
 export const QUALITIES = ['main', 'sub'] as const;
 export type Quality = typeof QUALITIES[number];
 
+/**
+ * 2026.12.21 - Por que não houve imagem num período (linha do tempo listrada):
+ *  - camera: a câmera não mandou imagem nenhuma (desligada, sem rede, travada);
+ *  - system: o gravador esteve parado (máquina desligada, atualização, queda): vale para todas as câmeras.
+ */
+export const OUTAGE_KINDS = ['camera', 'system'] as const;
+export type OutageKind = typeof OUTAGE_KINDS[number];
+export const OUTAGE_KIND_LABEL: Record<OutageKind, string> = { camera: 'Câmera sem imagem', system: 'Gravador parado' };
+
 export const EVENT_TYPES = ['motion'] as const;
 export type EventType = typeof EVENT_TYPES[number];
 
