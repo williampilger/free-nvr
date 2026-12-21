@@ -185,9 +185,9 @@ export default function CameraEditView({ id }: { id: number | null }) {
                     )}
 
                     <div className="mt-3 rounded-lg border border-line bg-surface-alt p-3">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="lbl">Endereços {manual && '(escolhidos à mão)'}</span>
-                            <div className="flex gap-1">
+                            <div className="flex flex-wrap gap-1">
                                 {manual && <button className="btn btn-ghost btn-xs" onClick={() => { setManual(null); setProfiles(null); }}>Voltar ao automático</button>}
                                 <button className="btn btn-ghost btn-xs" onClick={() => setShowSources(s => !s)}><MdEdit /> {showSources ? 'Fechar' : 'Ver / editar'}</button>
                             </div>
@@ -496,11 +496,11 @@ function PtzCard({ id, ptz, setPtz, conn, mainSource }: { id: number | null, ptz
                         <Checkbox checked={p.viewersCanMove} onChange={v => set({ viewersCanMove: v })} label="Quem não é administrador também pode mover" />
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label="Voltar para a posição padrão depois de (segundos parada)" hint="0 = não volta sozinha. Conta desde o último movimento (joystick ou seguindo).">
+                        <Field label="Voltar à posição padrão após (s)" hint="Segundos parada. 0 = não volta sozinha. Conta desde o último movimento (joystick ou seguindo).">
                             <NumberInput value={p.returnAfterSeconds} onChange={v => set({ returnAfterSeconds: v ?? 0 })} min={0} max={3600} />
                         </Field>
                         {!caps?.position && (
-                            <Field label="Tempo para girar de um extremo ao outro (s)" hint="A câmera não informa onde está: a posição é estimada pelo tempo de giro. Ajuste se a volta para a posição padrão errar sempre para o mesmo lado.">
+                            <Field label="Tempo de giro ponta a ponta (s)" hint="De um extremo ao outro. A câmera não informa onde está: a posição é estimada pelo tempo de giro. Ajuste se a volta para a posição padrão errar sempre para o mesmo lado.">
                                 <NumberInput value={p.travelSeconds} onChange={v => set({ travelSeconds: v ?? 20 })} min={2} max={300} />
                             </Field>
                         )}
@@ -598,7 +598,7 @@ function AlertsCard({ alerts, alarm, zones, hasExtras, setAlerts, setAlarm }: {
                     <div className="mt-2 flex flex-col gap-3">
                         <Field label="O que avisa"><TargetPicker value={a.targets} onChange={targets => setA({ targets })} /></Field>
                         <Field label="Onde"><ZonePicker zones={zones} value={a.zones} onChange={z => setA({ zones: z })} /></Field>
-                        <Field label="No máximo um aviso a cada (segundos)" hint="Evita uma enxurrada de avisos com alguém andando na frente da câmera">
+                        <Field label="Intervalo entre avisos (s)" hint="No máximo um aviso a cada tantos segundos. Evita uma enxurrada de avisos com alguém andando na frente da câmera">
                             <NumberInput value={a.cooldownSeconds} onChange={v => setA({ cooldownSeconds: v ?? 60 })} min={0} max={3600} />
                         </Field>
                     </div>

@@ -79,14 +79,15 @@ export default function LiveView() {
                 )
                 : (
                     <>
-                        <div className="flex items-center justify-between gap-2 px-1">
-                            <Segmented value={cols} onChange={pick} options={[
+                        <div className="flex flex-wrap items-center gap-2 px-1">
+                            <Segmented className="shrink-0 flex-nowrap" value={cols} onChange={pick} options={[
                                 { value: 0 as Cols, label: <MdGridView />, title: 'Automático' },
                                 { value: 1 as Cols, label: '1' }, { value: 2 as Cols, label: '2' }, { value: 3 as Cols, label: '3' }, { value: 4 as Cols, label: '4' },
                             ]} />
                             <div className="ml-auto" />
-                            <AlarmMode admin={admin} armedCount={visible.filter(c => c.alarmArmed).length} onChange={() => setReload(x => x + 1)} />
-                            <button className="btn btn-ghost btn-xs" onClick={() => toggleFullscreen(grid.current)} title="Tela cheia"><MdFullscreen className="text-lg" /> <span className="hidden sm:inline">Tela cheia</span></button>
+                            <button className="btn btn-ghost btn-xs shrink-0 sm:order-last" onClick={() => toggleFullscreen(grid.current)} title="Tela cheia"><MdFullscreen className="text-lg" /> <span className="hidden sm:inline">Tela cheia</span></button>
+                            {/* no celular vai para uma linha própria, embaixo (não espreme os botões de colunas) */}
+                            <AlarmMode className="w-full justify-between sm:w-auto sm:justify-start" admin={admin} armedCount={visible.filter(c => c.alarmArmed).length} onChange={() => setReload(x => x + 1)} />
                         </div>
                         <div ref={grid} className={`grid gap-1 bg-app md:gap-2 ${GRID[n]}`}>
                             {visible.map(c => (
