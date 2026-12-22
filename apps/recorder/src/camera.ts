@@ -61,17 +61,26 @@
  *   (outra posição, outra cena). Seguindo, a IA olha mais vezes (ANALYSIS_TRACK_MS) e cada alvo vai para o controlador.
  * ZONAS, AVISOS E ALARME (2026.12.21): "detectar só nas zonas" vira máscara do detector. Cada coisa identificada num
  *   movimento (ou o movimento em si, sem IA / "outro") vai para o Notifier (notify.ts), que decide aviso ou alarme.
+ * VÍDEO DE OUTRA HORA (2026.12.21): a Yoosee mandou na principal a tarde (relógio da imagem 16:59) às 19:17, ao vivo
+ *   só na secundária; um arquivo ficou 70 min aberto e a tarde foi parar na noite da linha do tempo.
+ *  - a cada 30 s a principal é comparada com a secundária (liveness.ts); "não ao vivo": o que ela grava é descartado
+ *    (a secundária cobre), ela é reconectada e o status avisa;
+ *  - arquivo que fica aberto mais de 3x SEGMENT_SECONDS: o gravador é reconectado; ao indexar (e no conserto do
+ *    índice, ao subir) ele é descartado em vez de entrar com a hora errada.
+ * IA (2026.12.21): confere cada objeto contra as manchas do instante (detector.recentObjects), não a caixa que junta
+ *   todas; os objetos parados (Stationary) são guardados no banco (`_still:<id>`) e sobrevivem a reinícios.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { prisma, recordingsDir, type OnvifTarget } from '@nvr/db';
+import { getInternal, prisma, recordingsDir, setInternal, type OnvifTarget } from '@nvr/db';
 import { liveSnapshotRel, streamName, zonesMask, type AlarmRules, type AlertRules, type CameraExtras, type DetectMode, type ObjectLabel, type PtzConfig, type Zone, type Quality, type RecordMode, type StreamMode, type Transcode } from '@nvr/shared';
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_H, ANALYSIS_W, objectDetector, type Box } from './ai';
 import ENV, { go2rtcRtsp } from './env';
 import { fileDuration, lastLine, Supervised } from './ffmpeg';
 import LogSystem from './log';
 import { Judge, Stationary } from './judge';
+import { compareThumbs, grabThumb, LiveCheck } from './liveness';
 import { MOTION_GRID, MotionDetector, type MotionChange } from './motion';
 import { MotionLogWriter, traceEntry } from './motionlog';
 import { DETECTION_STALL_MS, dbOutageStore, OutageTracker } from './outage';
@@ -127,6 +136,14 @@ export function segmentEnd(start: Date, durSeconds: number, mtimeMs: number): Da
     const byDur = start.getTime() + durSeconds * 1000;
     const byMtime = mtimeMs + 2000;
     return new Date(Math.max(start.getTime() + 1000, Math.min(byDur, byMtime)));
+}
+
+/** fração de [a, b) dentro dos períodos "não ao vivo" (fim null = ainda) */
+export function notLiveOverlap(spans: [number, number | null][], a: number, b: number, now = Date.now()): number {
+    if (b <= a) return 0;
+    let inside = 0;
+    for (const [s, e] of spans) inside += Math.max(0, Math.min(b, e ?? now) - Math.max(a, s));
+    return Math.min(1, inside / (b - a));
 }
 
 /** "3/2026-12-14/13-05-00.mp4" (ou ".sd.mp4", secundária) -> Date (UTC) */
@@ -215,6 +232,12 @@ function encodeJpeg(frame: Uint8Array, file: string): Promise<boolean> {
 export class CameraWorker {
     private recMain: StreamRecorder | null = null;
     private recSub: StreamRecorder | null = null;
+    /** a principal mostra o ao vivo? (comparada com a secundária, liveness.ts) */
+    private live = new LiveCheck();
+    private liveCheckAt = 0;
+    private liveChecking = false;
+    /** períodos em que a principal não mostrava o ao vivo: arquivos dela nesse tempo são descartados */
+    private notLiveSpans: [number, number | null][] = [];
     /** olheiro: foto ao vivo + quadros da detecção (sempre ligado) */
     private mot: Supervised | null = null;
     /** imagem que o olheiro está lendo agora, e desde quando */
@@ -271,6 +294,17 @@ export class CameraWorker {
     /** algum gravador está rodando (o arquivo mais novo ainda está aberto) */
     get isRecording() { return !!(this.recMain?.running || this.recSub?.running); }
     private get dir() { return path.join(recordingsDir(), String(this.cfg.id)); }
+    private get stillKey() { return `_still:${this.cfg.id}` as const; }
+    private stillSavedAt = 0;
+
+    /** guarda os objetos parados (no máximo 1x/min) */
+    private async saveStationary(now: number, force = false) {
+        if (!this.stationary.dirty || (!force && now - this.stillSavedAt < 60_000)) return;
+        this.stillSavedAt = now;
+        try { await setInternal(this.stillKey, this.stationary.toJSON()); } catch (e) {
+            LogSystem.warn(261221213001, `guardar objetos parados: ${(e as Error).message}`, { cameraId: this.id });
+        }
+    }
 
     async init() {
         // arquivos dos últimos 3 dias que já estão no índice (o resto do índice não precisa estar na memória)
@@ -278,6 +312,9 @@ export class CameraWorker {
         const rows = await prisma.segment.findMany({ where: { cameraId: this.id, startAt: { gte: since } }, select: { path: true, startAt: true }, orderBy: { startAt: 'desc' } });
         for (const r of rows) this.indexed.add(r.path);
         this.lastSegmentAt = rows[0]?.startAt ?? null;
+        // objetos parados (palete, cone, carro na garagem) que a IA já conhece: não recomeçar do zero a cada deploy
+        this.stationary = Stationary.fromJSON(await getInternal<unknown>(this.stillKey).catch(() => null));
+        this.stillSavedAt = Date.now();
         await this.repairSegments();
         // movimento que ficou aberto (recorder caiu no meio): fecha. A gravação manual continua (quem para é a pessoa)
         await prisma.event.updateMany({ where: { cameraId: this.id, type: 'motion', endAt: null }, data: { endAt: new Date() } });
@@ -406,6 +443,14 @@ export class CameraWorker {
             // travados
             if (main?.stalled(now)) await main.restart('nenhum dado novo há 20 s');
             if (sub?.stalled(now)) await sub.restart('nenhum dado novo há 20 s');
+            // chega dado, mas o arquivo não fecha (sem quadro-chave, vídeo fora do normal): recomeça
+            for (const r of [main, sub]) {
+                const open = r?.running ? r.newestFile() : undefined;
+                const st = open ? segmentStart(`${utcDay(new Date(now))}/${open}`) : null;
+                if (r && st && st.getTime() >= r.startedAt - 2000 && now - st.getTime() > (3 * ENV.SEGMENT_SECONDS + 30) * 1000) {
+                    await r.restart(`arquivo aberto há ${Math.round((now - st.getTime()) / 60_000)} min (devia fechar a cada ${ENV.SEGMENT_SECONDS} s)`);
+                }
+            }
 
             // desde quando a principal está faltando (só conta quando ela é pedida)
             if (wantMain && !mainOk) { if (!this.mainDownSince) this.mainDownSince = now; } else this.mainDownSince = 0;
@@ -422,6 +467,7 @@ export class CameraWorker {
      * Conserta o índice gravado antes de 2026.12.16: arquivos com marca de tempo quebrada entraram "durando" horas e
      * cobriam o dia na linha do tempo (o player tocava sempre o mesmo quadro). O fim de cada um passa a ser o menor
      * entre o fim registrado, a hora em que o arquivo foi escrito e o começo do próximo. Só mexe no que está errado.
+     * E o que, mesmo assim, cobre muito mais que um arquivo deveria (vídeo de outra hora) é descartado.
      */
     private async repairSegments() {
         const rows = await prisma.segment.findMany({ where: { cameraId: this.id }, select: { id: true, path: true, startAt: true, endAt: true }, orderBy: { startAt: 'asc' } });
@@ -435,6 +481,17 @@ export class CameraWorker {
             await prisma.$transaction(fixes.slice(i, i + 200).map(f => prisma.segment.update({ where: { id: f.id }, data: { endAt: f.endAt } })));
         }
         if (fixes.length) LogSystem.warn(261216180102, `${fixes.length} trecho(s) com duração errada no índice foram corrigidos`, { cameraId: this.id });
+        // 2026.12.21: arquivo que ficou aberto muito mais que SEGMENT_SECONDS tem vídeo de outra hora (a Yoosee mandou
+        // na principal a tarde por cima da noite). Sai do índice e do disco; os protegidos (gravação manual) ficam
+        const maxMs = (3 * ENV.SEGMENT_SECONDS + 30) * 1000;
+        const fixed = new Map(fixes.map(f => [f.id, f.endAt]));
+        const bad = rows.filter(r => (fixed.get(r.id) ?? r.endAt).getTime() - r.startAt.getTime() > maxMs);
+        const kept = bad.length ? new Set((await prisma.segment.findMany({ where: { id: { in: bad.map(b => b.id) }, keep: true }, select: { id: true } })).map(k => k.id)) : new Set<number>();
+        for (const b of bad.filter(r => !kept.has(r.id))) {
+            fs.rmSync(path.join(recordingsDir(), b.path), { force: true });
+            await prisma.segment.delete({ where: { id: b.id } }).catch(() => { /* já foi */ });
+            LogSystem.warn(261221214005, `gravação descartada ${b.path}: cobria ${Math.round((b.endAt.getTime() - b.startAt.getTime()) / 60_000)} min (devia ter ${ENV.SEGMENT_SECONDS} s): vídeo de outra hora`, { cameraId: this.id });
+        }
     }
 
     /** põe no índice os arquivos já fechados. `all`: os gravadores pararam, então até os mais novos estão fechados */
@@ -470,6 +527,13 @@ export class CameraWorker {
         }
     }
 
+    /** arquivo que não pode entrar na linha do tempo: apaga (a secundária cobre o período) */
+    private discard(rel: string, abs: string, why: string) {
+        fs.rmSync(abs, { force: true });
+        this.indexed.add(rel);
+        LogSystem.warn(261221214001, `gravação descartada ${rel}: ${why}`, { cameraId: this.id });
+    }
+
     private async indexOne(rel: string, abs: string) {
         const start = segmentStart(rel);
         let st: fs.Stats;
@@ -483,6 +547,18 @@ export class CameraWorker {
                 this.indexed.add(rel);
                 LogSystem.debug(261214120105, `arquivo incompleto descartado: ${rel}`, { cameraId: this.id });
             }
+            return;
+        }
+        // arquivo que não fechou no tempo (deveria fechar a cada SEGMENT_SECONDS): a câmera mandou algo fora do normal
+        // (vídeo velho, sem quadro-chave). O que tem dentro não é do horário do nome: fora da linha do tempo
+        const openSeconds = (st.mtimeMs - start.getTime()) / 1000;
+        const maxSeconds = 3 * ENV.SEGMENT_SECONDS + 30;
+        if (dur > maxSeconds && openSeconds > maxSeconds) {
+            this.discard(rel, abs, `ficou aberto ${Math.round(openSeconds / 60)} min e diz durar ${Math.round(dur / 60)} min (devia fechar a cada ${ENV.SEGMENT_SECONDS} s): a câmera mandou imagem fora do normal`);
+            return;
+        }
+        if (qualityOfFile(path.basename(rel)) === 'main' && notLiveOverlap(this.notLiveSpans, start.getTime(), start.getTime() + dur * 1000) > 0.5) {
+            this.discard(rel, abs, 'gravado enquanto a principal não mostrava o ao vivo (diferente da secundária)');
             return;
         }
         const endAt = segmentEnd(start, dur, st.mtimeMs);
@@ -625,7 +701,9 @@ export class CameraWorker {
             if (this.ptzPaused) {
                 this.ptzPaused = false;
                 this.detector?.rebase();
+                // girou: o que estava parado agora está em outro lugar da imagem
                 this.stationary = new Stationary();
+                this.stationary.dirty = true;
             }
             const ch = this.detector?.push(frame, this.lastFrameAt);
             if (this.cand && this.detector?.box) this.cand.motionBox = this.detector.box;
@@ -667,7 +745,9 @@ export class CameraWorker {
             const now = Date.now();
             if (!dets) { c.nextAt = now + 500; return; }
             this.motionLog?.addAi(frameAt, dets);
-            const better = c.judge.add(dets, box, this.stationary, now);
+            // as manchas de perto do quadro analisado; sem elas (ex.: quadro antigo), a caixa que junta tudo
+            const blobs = this.detector?.recentObjects(frameAt) ?? [];
+            const better = c.judge.add(dets, blobs.length ? blobs : box, this.stationary, now);
             c.nextAt = now + (tracking ? ANALYSIS_TRACK_MS : analysisDelay(c.judge));
             if (tracking) {
                 // o alvo mais confiável entre os tipos que a câmera segue (objeto parado, como o cone, não)
@@ -777,6 +857,42 @@ export class CameraWorker {
 
     // ─── Situação (a cada ~5 s) ─────────────────────────────────────────────
 
+    /**
+     * A cada 30 s, com principal e secundária chegando: as duas mostram a mesma cena? (liveness.ts). Principal "não ao
+     * vivo": o que ela grava é descartado (a secundária cobre) e ela é reconectada.
+     */
+    private async checkLive(now: number) {
+        const c = this.cfg;
+        if (this.liveChecking || now - this.liveCheckAt < 30_000 || !hasOwnSub(c) || !this.live.usable) return;
+        const subLive = !!this.recSub?.healthy(now) || (!!this.mot?.running && this.watchQuality === 'sub' && now - this.lastFrameAt < 15_000);
+        if (!this.recMain?.healthy(now) || !subLive || this.ptz?.busy(now)) return;
+        this.liveChecking = true;
+        this.liveCheckAt = now;
+        try {
+            const [a, b] = await Promise.all([grabThumb(go2rtcRtsp(streamName(this.id, false))), grabThumb(go2rtcRtsp(streamName(this.id, true)))]);
+            if (!a || !b || this.ptz?.busy()) return;
+            const before = this.live.state;
+            const corr = compareThumbs(a, b);
+            const st = this.live.add(corr);
+            if (st === 'notLive' && before !== 'notLive') {
+                // desde a primeira conferência diferente desta sequência
+                const since = Date.now() - (this.live.badStreak - 1) * 30_000 - 30_000;
+                this.notLiveSpans.push([since, null]);
+                if (this.notLiveSpans.length > 50) this.notLiveSpans.shift();
+                LogSystem.warn(261221214002, `a imagem principal não mostra o ao vivo (parecença com a secundária ${corr.toFixed(2)}): descartando o que ela grava e gravando pela secundária`, { cameraId: this.id });
+                await this.recMain?.restart('imagem principal diferente da secundária (não é o ao vivo)');
+            } else if (st === 'live' && before === 'notLive') {
+                const span = this.notLiveSpans.at(-1);
+                if (span) span[1] = Date.now();
+                LogSystem.info(261221214003, `a imagem principal voltou a mostrar o ao vivo (parecença ${corr.toFixed(2)})`, { cameraId: this.id });
+            }
+        } catch (e) {
+            LogSystem.warn(261221214004, `conferir a imagem principal: ${(e as Error).message}`, { cameraId: this.id });
+        } finally {
+            this.liveChecking = false;
+        }
+    }
+
     async tick() {
         // o ffmpeg não cria pastas e roda por dias: a de amanhã (UTC) tem que existir antes da virada
         this.recMain?.ensureDayDirs();
@@ -784,6 +900,8 @@ export class CameraWorker {
         await this.indexSegments();
         await this.pruneCoveredSub();
         const now = Date.now();
+        await this.saveStationary(now);
+        void this.checkLive(now);
         const hhmm = (t: number) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
         const main = this.recMain;
         const sub = this.recSub;
@@ -818,6 +936,9 @@ export class CameraWorker {
         } else if (detStalled) {
             state = 'error';
             error = `Detecção de movimento parada desde ${hhmm(this.detFrameAt)}: a câmera grava, mas nenhum movimento é detectado${this.motError ? ` (${this.motError})` : ''}`;
+        } else if (this.live.state === 'notLive' && subOk) {
+            state = 'degraded';
+            error = `A imagem principal não está mostrando o ao vivo (diferente da secundária desde ${hhmm(this.notLiveSpans.at(-1)?.[0] ?? now)}; reprodução de gravações aberta no app da câmera?). Gravando pela secundária`;
         } else if (wantMain && !mainOk && subOk && this.mainDownSince && now - this.mainDownSince > 8000) {
             state = 'degraded';
             error = `Gravando a imagem secundária: a principal está sem imagem desde ${hhmm(this.mainDownSince)}${main?.error ? ` (${main.error})` : ''}`;

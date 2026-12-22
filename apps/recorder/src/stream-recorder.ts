@@ -121,6 +121,8 @@ export class StreamRecorder {
     }
 
     get quality() { return this.o.quality; }
+    /** quando o ffmpeg atual subiu (0 = nunca) */
+    get startedAt() { return this.procStartedAt; }
     /** deveria estar gravando (pedido por quem controla) */
     get wanted() { return this.on; }
     /** processo do ffmpeg de pé (o arquivo mais novo pode estar aberto) */

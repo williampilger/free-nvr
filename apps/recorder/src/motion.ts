@@ -42,6 +42,9 @@
  *  - logo depois de travada, buraco ou quadro estragado (settle), mais de GLOBAL_AFTER_GAP dos blocos mexendo é troca
  *    da imagem (o fundo recomeça), não objeto. Fora disso continua 75%, para não perder o carro grande de perto.
  * 2026.12.21 - Máscara (zonas): com `setMask`, bloco fora das zonas não decide (nem conta na troca da imagem inteira).
+ * 2026.12.21 - `recentObjects()`: as manchas (cada objeto que mexeu) do último instante, separadas. A IA confere o que
+ *   achou contra elas: com manchas soltas pela imagem (IR, inseto), a caixa que junta tudo cobria quase a imagem toda e o
+ *   palete parado "estava na área que mexeu".
  */
 import { ANALYSIS_FRAME_BYTES, ANALYSIS_W, type Box } from './ai';
 
@@ -138,6 +141,15 @@ export class MotionDetector {
     trace: MotionTrace | null = null;
     /** caixa da área que mexeu no último quadro com objeto */
     box: Box | null = null;
+    /** manchas dos últimos quadros (hora em que foram vistas) */
+    private recent: { at: number, boxes: Box[] }[] = [];
+    /** quanto tempo uma mancha vale para a IA (a análise é de um quadro que pode ser um pouco anterior/posterior) */
+    static RECENT_MS = 1500;
+
+    /** as manchas (objetos que mexeram) vistas em [at - RECENT_MS, at + RECENT_MS] */
+    recentObjects(at: number): Box[] {
+        return this.recent.filter(r => Math.abs(r.at - at) <= MotionDetector.RECENT_MS).flatMap(r => r.boxes);
+    }
     /** blocos que valem (1) — zonas; null = imagem inteira */
     private mask: Uint8Array | null = null;
 
@@ -314,6 +326,8 @@ export class MotionDetector {
         const blobs = this.blobs();
         const big = blobs.filter(b => b.cells >= this.th.minCells);
         this.trace = { at: now, active: nActive ? this.active : null, objects: big.map(b => [b.x0 / GW, b.y0 / GH, (b.x1 - b.x0 + 1) / GW, (b.y1 - b.y0 + 1) / GH]), on: this.on };
+        this.recent = this.recent.filter(r => now - r.at <= 2 * MotionDetector.RECENT_MS);
+        if (this.trace.objects.length) this.recent.push({ at: now, boxes: this.trace.objects });
         if (big.length) {
             let x0 = GW, y0 = GH, x1 = 0, y1 = 0, cells = 0;
             for (const b of big) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); cells += b.cells; }
@@ -406,6 +420,7 @@ export class MotionDetector {
         this.frames = 0;
         this.streak = 0;
         this.box = null;
+        this.recent = [];
         this.hasPrev = false;
         this.lastFreshAt = 0;
         this.settle = 0;

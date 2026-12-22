@@ -85,6 +85,12 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 
 `POST /api/recordings/delete` (`apps/web/src/server/recordings.ts`), com `dryRun` para a prévia. Apaga os trechos (arquivo + linha) que encostam no intervalo, os eventos de movimento cujo vídeo sumiu (com a foto) e as horas inteiras do registro do movimento; trechos `keep` e gravações manuais só com `includeProtected`. Recusa se houver exportação `pending/waiting/running` no mesmo período e câmera (o recorder está lendo os arquivos). É a web que apaga (mesma pasta montada); o recorder só indexa arquivos novos, então não traz nada de volta. O trecho aberto (ainda não indexado) fica.
 
+## Principal "não ao vivo" e arquivos deformados
+
+A cada 30 s, com principal e secundária chegando, o recorder pega um quadro de cada uma (go2rtc, ffmpeg, 32x18 RGB) e compara (`apps/recorder/src/liveness.ts`): correlação da forma (sem a faixa de cima, do relógio), e cor/brilho — uma colorida e a outra cinza (IR) é "diferente" na hora. `LiveCheck` aprende o normal de cada câmera e só decide com 3 conferências seguidas. "Não ao vivo": arquivos da principal nesse período são descartados no índice (a secundária cobre) e ela é reconectada. Arquivo aberto mais de 3x `SEGMENT_SECONDS` reconecta o gravador e é descartado ao indexar (e no conserto do índice ao subir).
+
+A IA confere cada detecção contra as manchas do instante (`MotionDetector.recentObjects`), e os objetos parados (`Stationary`) ficam em `settings` (`_still:<id>`).
+
 ## Limpeza (a cada minuto)
 
 1. Câmera removida com "apagar as gravações": tudo dela, já.

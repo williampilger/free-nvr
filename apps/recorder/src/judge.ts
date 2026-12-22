@@ -18,6 +18,11 @@
  *   pequena, 2-3 px de diferença já derrubam o IoU abaixo de 0,75: nascia um item novo, que passava a "ganhar" as vistas
  *   seguintes e recomeçava a contagem. Agora casa com o item MAIS parecido (IoU > 0,5), e a caixa guardada anda devagar
  *   (média) em vez de virar a última vista.
+ * 2026.12.21 - O palete da Yoosee virava "veículo" à noite:
+ *  - a área que mexeu agora é a lista de manchas (cada objeto), não a caixa que junta todas: com manchas soltas pela
+ *    imagem, essa caixa cobria quase tudo e qualquer coisa parada "estava no movimento";
+ *  - Stationary aprende com TUDO o que a IA vê (antes, só com o que caía na área do movimento: o palete fora dela nunca
+ *    era lembrado) e é guardado no banco (`toJSON`/`fromJSON`): sobrevive a reinício e deploy.
  */
 import { OBJECT_LABELS, type ObjectLabel } from '@nvr/shared';
 import { coverage, iou, type Box, type DetectLabel, type Detection } from './ai';
@@ -39,19 +44,30 @@ function grow(b: Box, m = 0.04): Box {
     return [x, y, Math.min(1, b[0] + b[2] + m) - x, Math.min(1, b[1] + b[3] + m) - y];
 }
 
-/** o objeto está na área que mexeu (ou a área está dentro dele: objeto grande, movimento só numa parte) */
-export function inMotion(det: Box, motion: Box | null): boolean {
+/**
+ * O objeto está numa área que mexeu (ou a área está dentro dele: objeto grande, movimento só numa parte).
+ * `motion`: as manchas (lista) ou uma caixa só; nada = não dá para conferir, conta.
+ */
+export function inMotion(det: Box, motion: Box | Box[] | null): boolean {
     if (!motion) return true;
-    const m = grow(motion);
-    return coverage(det, m) >= 0.3 || coverage(m, det) >= 0.5;
+    const list = (motion.length === 0 || Array.isArray(motion[0]) ? motion : [motion]) as Box[];
+    if (!list.length) return true;
+    return list.some(b => {
+        const m = grow(b);
+        return coverage(det, m) >= 0.3 || coverage(m, det) >= 0.5;
+    });
 }
+
+export type StationaryItem = { label: DetectLabel, box: Box, first: number, last: number, hits: number };
 
 /**
  * Objetos parados: a mesma coisa no mesmo lugar (IoU > 0,5 com o item mais parecido) vista em 3+ análises ao longo de
  * 5+ min deixa de contar (o carro na garagem, o cone). Esquece o que não é visto há 6 h. Por câmera.
  */
 export class Stationary {
-    private items: { label: DetectLabel, box: Box, first: number, last: number, hits: number }[] = [];
+    private items: StationaryItem[] = [];
+    /** mudou desde o último `toJSON` (hora de guardar) */
+    dirty = false;
     static MATCH = 0.5;
     /** quanto a caixa guardada anda em direção à vista nova */
     static FOLLOW = 0.2;
@@ -79,6 +95,7 @@ export class Stationary {
     /** registra a detecção e diz se ela é de um objeto parado */
     check(d: Detection, now: number): boolean {
         this.items = this.items.filter(i => now - i.last < Stationary.FORGET);
+        this.dirty = true;
         const it = this.match(d);
         if (!it) {
             this.items.push({ label: d.label, box: d.box, first: now, last: now, hits: 1 });
@@ -90,6 +107,21 @@ export class Stationary {
         const f = Stationary.FOLLOW;
         it.box = it.box.map((v, k) => v + f * (d.box[k] - v)) as Box;
         return it.hits >= Stationary.MIN_HITS && now - it.first >= Stationary.MIN_AGE;
+    }
+
+    toJSON(): StationaryItem[] {
+        this.dirty = false;
+        return this.items;
+    }
+
+    static fromJSON(v: unknown, now = Date.now()): Stationary {
+        const st = new Stationary();
+        if (!Array.isArray(v)) return st;
+        st.items = v.filter((i): i is StationaryItem => !!i && typeof i === 'object'
+            && typeof i.label === 'string' && Array.isArray(i.box) && i.box.length === 4 && i.box.every((n: unknown) => typeof n === 'number')
+            && typeof i.first === 'number' && typeof i.last === 'number' && typeof i.hits === 'number'
+            && now - i.last < Stationary.FORGET).slice(-64).map(i => ({ ...i, box: [...i.box] as Box }));
+        return st;
     }
 }
 
@@ -113,12 +145,13 @@ export class Judge {
      * importante apareceu): é a hora de criar/atualizar o evento e a foto. A caixa devolvida é a DESTA análise (a foto
      * do evento é este quadro: a caixa tem que casar com ela).
      */
-    add(dets: Detection[], motion: Box | null, still: Stationary, now: number): { label: DetectLabel, score: number, box: Box } | null {
+    add(dets: Detection[], motion: Box | Box[] | null, still: Stationary, now: number): { label: DetectLabel, score: number, box: Box } | null {
         this.analyses++;
         const here = new Map<DetectLabel, Detection>();
         for (const d of dets) {
-            if (!inMotion(d.box, motion)) continue;
+            // registra antes de filtrar: o objeto parado fora do movimento também tem que ser lembrado
             if (still.check(d, now)) continue;
+            if (!inMotion(d.box, motion)) continue;
             const prev = this.found.get(d.label);
             if (!prev || d.score > prev.score) this.found.set(d.label, { score: d.score, box: d.box });
             if (!here.has(d.label) || d.score > here.get(d.label)!.score) here.set(d.label, d);

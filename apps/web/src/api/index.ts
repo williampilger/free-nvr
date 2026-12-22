@@ -158,6 +158,8 @@ const API = {
         days: (cameraIds: number[], start: Date, days: number, signal?: AbortSignal) => basicFetch<RecordingDays>('GET', `recordings/days?cameraIds=${cameraIds.join(',')}&start=${start.getTime()}&days=${days}`, undefined, { signal, alertError: false }),
         /** 🔐 admin - dryRun: só conta o que sumiria */
         remove: (data: RecordingsDeleteData) => basicFetch<{ result: RecordingsDeleteResult }>('POST', 'recordings/delete', data),
+        /** protege um trecho já gravado (vira gravação manual) */
+        protect: (data: { cameraId: number, startAt: string, endAt: string }) => basicFetch<{ msg: string }>('POST', 'recordings/protect', data, { alertSuccess: true }),
     },
     events: {
         /** labels: "person,vehicle" (vazio = todos) */
@@ -168,6 +170,8 @@ const API = {
         },
         /** 🔐 admin: tira a proteção de uma gravação manual */
         removeManual: (id: number) => basicFetch('DELETE', `events/${id}`, undefined, { alertSuccess: true }),
+        /** 🔐 admin: tira o evento de movimento (e a foto) da lista; o vídeo fica */
+        remove: (id: number) => basicFetch('DELETE', `events/${id}`, undefined, { alertSuccess: true }),
     },
     discover: {
         scan: () => basicFetch<{ devices: DiscoveredDevice[], subnets: string[] }>('GET', 'discover', undefined, { retryAttempts: 0 }),

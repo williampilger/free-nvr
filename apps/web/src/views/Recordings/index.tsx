@@ -15,6 +15,8 @@
  *  - gravações manuais do dia (protegidas da limpeza): ir, exportar e, para o administrador, tirar a proteção.
  * 2026.12.21 - Recorte também exclui (admin): o mesmo início/fim e câmeras, com prévia do que some. "Dia inteiro" marca o
  *   dia todo de uma vez.
+ * 2026.12.21 - Botão direito / toque longo na linha do tempo: opções do trecho ali (exportar, excluir, baixar, marcar no
+ *   recorte, copiar o link) — RecordingActions.
  * URL: ?cameras=1,3&t=ISO (recarregar ou mandar o link abre no mesmo ponto). ?camera=1 também vale.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -33,6 +35,7 @@ import { toggleFullscreen } from '@/components/LivePlayer';
 import Timeline from '@/components/Timeline';
 import { Checkbox, Empty, Modal, Segmented, Spinner, useConfirm } from '@/components/ui';
 import DeleteRecordings, { type DeleteRecordingsTarget } from '@/components/DeleteRecordings';
+import { useRecordingActions } from '@/components/RecordingActions';
 import { useDesktop } from '@/components/useMediaQuery';
 import { segmentAt } from '@/lib/segments';
 import PlaybackTile from './PlaybackTile';
@@ -227,6 +230,11 @@ export default function RecordingsView() {
 
     // ─── recorte / exportar ─────────────────────────────────────────────────
     const startCut = () => setCut({ on: true, s: null, e: null, ids: [...selected] });
+    const actions = useRecordingActions({
+        onCut: (id, r) => setCut({ on: true, s: Math.max(r.s, day.getTime()), e: Math.min(r.e, Date.now()), ids: [id] }),
+        onPlay: (_id, t) => seek(t),
+        onChanged: () => void load(),
+    });
     const cutRange = cut.s !== null && cut.e !== null && cut.e > cut.s ? { s: cut.s, e: cut.e } : null;
     const cutPreview = cut.on ? (cutRange ?? (cut.s !== null && pos !== null && pos > cut.s ? { s: cut.s, e: pos } : null)) : null;
     const doExport = async (ids: number[], s: number, e: number) => {
@@ -379,7 +387,8 @@ export default function RecordingsView() {
             </div>
             {loading ? <Spinner /> : (
                 <Timeline day={day} rows={rows} position={pos} onSeek={t => seek(t)} mode={desktop ? 'nvr' : 'app'}
-                    selection={cutPreview} selecting={cut.on} onSelect={r => setCut(c => ({ ...c, s: r.s, e: r.e }))} />
+                    selection={cutPreview} selecting={cut.on} onSelect={r => setCut(c => ({ ...c, s: r.s, e: r.e }))}
+                    onContext={(t, id, x, y) => actions.atTime({ cameraId: Number(id), cameraName: camName(Number(id)), t, segments: segsOf(Number(id)), events: data[Number(id)]?.events ?? [], x, y })} />
             )}
         </div>
     );
@@ -399,6 +408,7 @@ export default function RecordingsView() {
             <>
                 {confirmNode}
                 <DeleteRecordings target={toDelete} onClose={() => setToDelete(null)} onDone={() => { setCut({ on: false, s: null, e: null, ids: [] }); void load(); }} />
+                {actions.node}
                 <div className="grid grid-cols-[264px_minmax(0,1fr)] gap-4">
                     <aside className="flex flex-col gap-3">
                         <div className="panel p-3"><Calendar value={dayKey} onChange={changeDay} cameraIds={selected} /></div>
@@ -421,6 +431,7 @@ export default function RecordingsView() {
         <>
             {confirmNode}
             <DeleteRecordings target={toDelete} onClose={() => setToDelete(null)} onDone={() => { setCut({ on: false, s: null, e: null, ids: [] }); void load(); }} />
+            {actions.node}
             <div className="-mx-4 -mt-5 flex flex-col gap-3">
                 {tiles}
                 <div className="flex flex-col gap-3 px-3">

@@ -4,6 +4,7 @@
  *
  * 2026.12.19 - Decisão de cada movimento (rótulo, descarte, objetos parados)
  * 2026.12.20 - "Outro" só se o objeto durou
+ * 2026.12.21 - Manchas separadas (palete fora delas não conta), Stationary aprende fora do movimento e é guardado
  */
 import { describe, expect, it } from 'vitest';
 import type { Box, Detection } from '../src/ai';
@@ -113,5 +114,48 @@ describe('Stationary', () => {
         expect(car.verdict({ objectFrames: 1, objectMs: 0 })).toMatchObject({ keep: true, label: 'vehicle' });
         // sem IA (modo simples): todo movimento fica
         expect(new Judge([...ALL], false).verdict({ objectFrames: 1, objectMs: 0 })).toMatchObject({ keep: true, label: null });
+    });
+});
+
+describe('palete da Yoosee (2026.12.21)', () => {
+    const pallet: Box = [0.62, 0.32, 0.16, 0.2];
+    // manchas soltas: uma no cone (em cima, à esquerda) e duas embaixo, à direita — a caixa que junta tudo cobre o palete
+    const blobs: Box[] = [[0.344, 0.167, 0.125, 0.333], [0.5, 0.67, 0.22, 0.33], [0.8, 0.8, 0.15, 0.15]];
+
+    it('com a caixa que junta tudo, o palete "estava no movimento"; com as manchas, não', () => {
+        const union: Box = [0.344, 0.167, 0.606, 0.783];
+        expect(inMotion(pallet, union)).toBe(true);
+        expect(inMotion(pallet, blobs)).toBe(false);
+        expect(inMotion([0.36, 0.2, 0.08, 0.25], blobs)).toBe(true);
+        expect(inMotion(pallet, [])).toBe(true);
+    });
+
+    it('o juiz ignora o palete fora das manchas', () => {
+        const j = new Judge([...ALL], true);
+        j.add([det('vehicle', pallet, 0.81)], blobs, new Stationary(), 1000);
+        expect(j.verdict({ objectFrames: 10, objectMs: 5000 }).label).toBe('other');
+    });
+
+    it('Stationary aprende o palete mesmo fora do movimento e, guardado e lido de volta, continua sabendo', () => {
+        const st = new Stationary();
+        const t0 = 1_000_000;
+        // 3 análises em 10 min, palete sempre fora das manchas
+        for (const [i, t] of [t0, t0 + 300_000, t0 + 600_000].entries()) {
+            new Judge([...ALL], true).add([det('vehicle', pallet)], blobs, st, t);
+            expect(st.dirty).toBe(true);
+            void i;
+        }
+        const saved = JSON.parse(JSON.stringify(st.toJSON()));
+        expect(st.dirty).toBe(false);
+        const back = Stationary.fromJSON(saved, t0 + 700_000);
+        // agora uma mancha passa por cima do palete (alguém andando na frente): ele continua sendo cenário
+        const j = new Judge([...ALL], true);
+        j.add([det('vehicle', pallet)], [pallet], back, t0 + 700_000);
+        expect(j.best()).toBeNull();
+        // lixo no banco: começa vazio, sem erro
+        expect(Stationary.fromJSON('x').isStill(det('vehicle', pallet), 0)).toBe(false);
+        expect(Stationary.fromJSON([{ label: 'vehicle', box: [1, 2] }]).toJSON()).toEqual([]);
+        // esquece o que não é visto há mais de 6 h
+        expect(Stationary.fromJSON(saved, t0 + 600_000 + Stationary.FORGET + 1).toJSON()).toEqual([]);
     });
 });

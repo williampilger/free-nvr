@@ -15,8 +15,11 @@
  * 2026.12.21 - Quedas, listradas: vermelho = câmera sem imagem, cinza = gravador parado (passar o mouse diz o motivo).
  *   Um buraco liso continua sendo "não gravou" (modo só com movimento, ou gravação desligada) com a câmera no ar.
  * 2026.12.21 - Listrado âmbar = detecção parada (a câmera gravava, mas o movimento não era detectado).
+ * 2026.12.21 - `onContext`: botão direito (computador) ou toque longo parado (celular) num ponto: o horário e a linha
+ *   (câmera) embaixo, para o menu de opções (exportar/excluir o trecho...). O toque longo não vira clique nem arrasto.
  */
-import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent } from 'react';
+import { LONG_PRESS_MS } from './ContextMenu';
 import { MdRemove, MdAdd } from 'react-icons/md';
 import { formatDate, formatTime, OUTAGE_KIND_LABEL, pad2, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
 
@@ -53,6 +56,8 @@ type Props = {
     /** modo recorte: no estilo nvr, arrastar marca o trecho */
     selecting?: boolean;
     onSelect?: (r: Range) => void;
+    /** botão direito / toque longo: horário, linha (id) e ponto da tela */
+    onContext?: (t: number, rowId: number | string, x: number, y: number) => void;
 };
 
 const MIN = 60_000;
@@ -63,7 +68,7 @@ const PRESETS = [{ span: 24 * HOUR, label: '24 h' }, { span: 6 * HOUR, label: '6
 const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360].map(m => m * MIN);
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
-export default function Timeline({ day, rows, position, live, onSeek, mode = 'nvr', selection, selecting, onSelect }: Props) {
+export default function Timeline({ day, rows, position, live, onSeek, mode = 'nvr', selection, selecting, onSelect, onContext }: Props) {
     const bar = useRef<HTMLDivElement>(null);
     const dayStart = day.getTime();
     const dayEnd = dayStart + 86_400_000;
@@ -78,6 +83,9 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
     const drag = useRef<{ x: number, center: number, moved: boolean, t0: number } | null>(null);
     const pointers = useRef(new Map<number, number>());
     const pinch = useRef<{ dist: number, span: number } | null>(null);
+    const press = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pressedAt = useRef(0);
+    const stopPress = () => { if (press.current) { clearTimeout(press.current); press.current = null; } };
     const [now, setNow] = useState(() => Date.now());
 
     useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 15_000); return () => clearInterval(iv); }, []);
@@ -153,11 +161,44 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
         return { list: out, step };
     }, [span, width, viewStart, viewEnd, dayStart]);
 
-    // ─── ponteiro: clique, arrastar, pinça ──────────────────────────────────
+    // ─── ponteiro: clique, arrastar, pinça, toque longo ─────────────────────
+    const rowAt = (target: EventTarget | null) => (target as HTMLElement | null)?.closest?.('[data-row]')?.getAttribute('data-row') ?? null;
+    const rowIdOf = (raw: string | null) => rows.find(r => String(r.id) === raw)?.id ?? rows[0]?.id;
+    const fireContext = (clientX: number, clientY: number, target: EventTarget | null) => {
+        const id = rowIdOf(rowAt(target));
+        if (!onContext || id === undefined) return;
+        const t = clamp(timeAtX(clientX), dayStart, Math.min(dayEnd, Date.now()));
+        onContext(t, id, clientX, clientY);
+    };
+    const contextMenu = (e: RMouseEvent<HTMLDivElement>) => {
+        if (!onContext) return;
+        e.preventDefault();
+        // Android manda "contextmenu" no toque longo: se o nosso já abriu, ignora
+        if (Date.now() - pressedAt.current < 1500) return;
+        stopPress();
+        drag.current = null;
+        fireContext(e.clientX, e.clientY, e.target);
+    };
     const down = (e: RPointerEvent<HTMLDivElement>) => {
+        // botão direito/do meio: não é clique nem arrasto (o direito abre o menu, em onContextMenu)
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        stopPress();
+        if (onContext && e.pointerType !== 'mouse' && pointers.current.size === 0) {
+            const { clientX, clientY, target } = e;
+            press.current = setTimeout(() => {
+                press.current = null;
+                if (pointers.current.size !== 1 || drag.current?.moved) return;
+                pressedAt.current = Date.now();
+                drag.current = null;
+                setPreview(null);
+                navigator.vibrate?.(15);
+                fireContext(clientX, clientY, target);
+            }, LONG_PRESS_MS);
+        }
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
         pointers.current.set(e.pointerId, e.clientX);
         if (pointers.current.size === 2) {
+            stopPress();
             const [a, b] = [...pointers.current.values()];
             pinch.current = { dist: Math.max(10, Math.abs(a - b)), span };
             drag.current = null;
@@ -178,7 +219,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
             return;
         }
         const dx = e.clientX - d.x;
-        if (Math.abs(dx) > 4) d.moved = true;
+        if (Math.abs(dx) > 4) { d.moved = true; stopPress(); }
         if (!d.moved) return;
         if (!app && selecting && onSelect) {
             const t = clamp(timeAtX(e.clientX), dayStart, Math.min(dayEnd, Date.now()));
@@ -193,6 +234,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
         else { setCenter(clamp(nc, dayStart + span / 2, dayEnd - span / 2)); setHover(null); }
     };
     const up = (e: RPointerEvent<HTMLDivElement>) => {
+        stopPress();
         pointers.current.delete(e.pointerId);
         if (pinch.current) {
             if (pointers.current.size < 2) pinch.current = null;
@@ -216,6 +258,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
         if (!app && selecting) setHover(null);
     };
     const cancel = (e: RPointerEvent<HTMLDivElement>) => {
+        stopPress();
         pointers.current.delete(e.pointerId);
         pinch.current = null;
         drag.current = null;
@@ -251,11 +294,12 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 </div>
             </div>
             <div ref={bar} className={`relative touch-none overflow-hidden rounded-lg border border-line bg-tl-bg ${selecting && !app ? 'cursor-crosshair' : app ? 'cursor-grab' : 'cursor-pointer'}`}
-                onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}
+                onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={contextMenu}
+                style={{ WebkitTouchCallout: 'none' }}
                 onPointerLeave={() => { if (!drag.current) setHover(null); }}>
                 <div className="flex flex-col gap-px py-1">
                     {rowBlocks.map(r => (
-                        <div key={r.id} className={`relative ${rowH}`}>
+                        <div key={r.id} data-row={String(r.id)} className={`relative ${rowH}`}>
                             {r.outages.filter(inView).map(b => <div key={`o${b.s}`} className={`absolute inset-y-0.5 rounded-[3px] ${OUTAGE_CLASS[b.kind]}`} style={blockStyle(b)} title={outageTitle(b)} />)}
                             {r.sub.filter(inView).map(b => <div key={`s${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-sub" style={blockStyle(b)} />)}
                             {r.rec.filter(inView).map(b => <div key={`r${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-rec" style={blockStyle(b)} />)}
@@ -301,7 +345,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 {outageKinds.has('camera') && <span className="inline-flex items-center gap-1"><span className="tl-offline inline-block h-2 w-3 rounded-sm" /> Câmera sem imagem</span>}
                 {outageKinds.has('system') && <span className="inline-flex items-center gap-1"><span className="tl-down inline-block h-2 w-3 rounded-sm" /> Gravador parado</span>}
                 {outageKinds.has('detection') && <span className="inline-flex items-center gap-1"><span className="tl-nodetect inline-block h-2 w-3 rounded-sm" /> Detecção parada</span>}
-                {app ? <span>Arraste para escolher o horário · pinça para aproximar</span> : <span>{selecting ? 'Arraste para marcar o trecho' : 'Clique para ir · roda do mouse aproxima · arraste para deslocar'}</span>}
+                {app ? <span>Arraste para escolher o horário · pinça para aproximar{onContext ? ' · toque longo: opções' : ''}</span> : <span>{selecting ? 'Arraste para marcar o trecho' : `Clique para ir · roda do mouse aproxima · arraste para deslocar${onContext ? ' · botão direito: opções' : ''}`}</span>}
             </div>
         </div>
     );

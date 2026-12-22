@@ -5,7 +5,7 @@
  * 2026.12.14 - Validação (zod) das entradas da API. O front usa os mesmos esquemas nos formulários.
  * 2026.12.21 - Câmera com PTZ (ptz); os esquemas do PTZ ficam em ptz.ts
  * 2026.12.21 - Zonas, avisos, alarme e recursos (alerts.ts)
- * 2026.12.21 - Excluir gravações (recordingsDelete)
+ * 2026.12.21 - Excluir gravações (recordingsDelete); proteger um trecho já gravado (recordingsProtect)
  */
 import { z } from 'zod';
 import { DETECT_MODES, OBJECT_LABELS, RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
@@ -132,6 +132,14 @@ export const zodSchema_recordingsDelete = z.object({
     dryRun: z.boolean().default(false),
 }).refine(d => new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] });
 export type RecordingsDeleteData = z.input<typeof zodSchema_recordingsDelete>;
+
+/** proteger um trecho já gravado (vira uma gravação manual com esse horário: a limpeza não apaga) */
+export const zodSchema_recordingsProtect = z.object({
+    cameraId: z.number().int().positive(),
+    startAt: z.iso.datetime(),
+    endAt: z.iso.datetime(),
+}).refine(d => new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] });
+export type RecordingsProtectData = z.infer<typeof zodSchema_recordingsProtect>;
 
 export const zodSchema_onvifProfiles = z.object({ host: z.string().trim().min(1).max(255), port: z.number().int().min(1).max(65535).default(80), user: z.string().max(200).default(''), password: z.string().max(200).default('') });
 

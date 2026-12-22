@@ -23,6 +23,7 @@
  *   horário sem gravação dentro de uma queda diz isso (em vez de só "Sem gravação neste horário").
  * 2026.12.21 - PTZ: no ao vivo, joystick sobre o vídeo (PtzPad) para quem pode mover; botão para mostrar/esconder.
  * 2026.12.21 - Ao vivo: Falar (microfone para a câmera), Luz e Sirene (ONVIF), quando a câmera tem.
+ * 2026.12.21 - Botão direito / toque longo na linha do tempo e nos movimentos do dia: opções (RecordingActions).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdCampaign, MdForward10, MdLightbulb, MdLightbulbOutline, MdMic, MdMicOff, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
@@ -35,6 +36,8 @@ import { LabelChip } from '@/components/ObjectLabel';
 import PtzPad from '@/components/PtzPad';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
+import { useLongPress } from '@/components/ContextMenu';
+import { useRecordingActions } from '@/components/RecordingActions';
 import { useDesktop } from '@/components/useMediaQuery';
 import { outageAt, outageNotice, segmentIndexAt } from '@/lib/segments';
 import { Segmented } from '@/components/ui';
@@ -45,6 +48,7 @@ const dayOf = (key: string) => { const [y, m, d] = key.split('-').map(Number); r
 
 type Props = {
     cameraId: number;
+    cameraName?: string;
     allowLive: boolean;
     initialTime?: number | null;
     /** a câmera tem imagem secundária própria (mostrada enquanto a principal conecta) */
@@ -77,7 +81,7 @@ const MEDIA_ERROR: Record<number, string> = {
     4: 'O navegador não consegue tocar este arquivo (formato não suportado).',
 };
 
-export default function CameraView({ cameraId, allowLive, initialTime, hasSub = false, manualSince = null, onManualChange, ptz = null, admin = false, onPtzChange, extras }: Props) {
+export default function CameraView({ cameraId, cameraName = 'Câmera', allowLive, initialTime, hasSub = false, manualSince = null, onManualChange, ptz = null, admin = false, onPtzChange, extras }: Props) {
     const [showPtz, setShowPtz] = useState(true);
     const [talking, setTalking] = useState(false);
     const [lightOn, setLightOn] = useState(false);
@@ -146,6 +150,8 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
     }, [load, isToday]);
 
     // ─── ir para um horário ─────────────────────────────────────────────────
+    const actions = useRecordingActions({ onPlay: (_id, t) => seekRef.current(t), onChanged: () => void load() });
+    const seekRef = useRef<(t: number) => void>(() => { /* definido abaixo */ });
     const goLive = useCallback(() => { setLive(true); setCur(null); setGap(null); setPosition(null); }, []);
     const seek = useCallback((t: number) => {
         if (allowLive && t >= Date.now() - 20_000) { goLive(); return; }
@@ -163,6 +169,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
         setPaused(false);
         setCur(c => ({ id: segs[idx].id, offset, n: (c?.n ?? 0) + 1 }));
     }, [segs, allowLive, goLive]);
+    seekRef.current = seek;
 
     // ?t= da URL / do evento: espera os dados chegarem
     useEffect(() => {
@@ -296,6 +303,7 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
 
     return (
         <div className="flex flex-col gap-3">
+            {actions.node}
             {/* vídeo */}
             <div ref={box} className="relative aspect-video w-full overflow-hidden rounded-xl bg-stage md:max-h-[72vh]">
                 {live
@@ -402,23 +410,32 @@ export default function CameraView({ cameraId, allowLive, initialTime, hasSub = 
                     <button className="btn btn-ghost btn-xs" onClick={() => shiftDay(1)} disabled={isToday} aria-label="Próximo dia"><MdChevronRight className="text-lg" /></button>
                     <span className="ml-auto text-[12px] text-ink-muted">{data.events.length} movimento(s)</span>
                 </div>
-                <Timeline day={day} rows={[{ id: cameraId, segments: segs, events: data.events, outages: data.outages }]} position={live ? null : position} live={live && isToday} onSeek={seek} mode={desktop ? 'nvr' : 'app'} />
+                <Timeline day={day} rows={[{ id: cameraId, segments: segs, events: data.events, outages: data.outages }]} position={live ? null : position} live={live && isToday} onSeek={seek} mode={desktop ? 'nvr' : 'app'}
+                    onContext={(t, _id, x, y) => actions.atTime({ cameraId, cameraName, t, segments: segs, events: data.events, x, y })} />
             </div>
 
             {/* movimentos do dia */}
             {data.events.length > 0 && (
                 <div className="flex gap-2 overflow-x-auto pb-1">
                     {[...data.events].reverse().map(e => (
-                        <button key={e.id} className="panel w-36 shrink-0 overflow-hidden text-left hover:border-accent" onClick={() => seek(new Date(e.startAt).getTime() - 3000)}>
-                            {e.hasSnapshot
-                                ? <img src={urls.eventSnapshot(e.id)} alt="" loading="lazy" className="aspect-video w-full bg-stage object-cover" />
-                                : <div className="aspect-video w-full bg-stage" />}
-                            <div className="px-2 py-1 text-[12px] tabular-nums text-ink-muted">{formatTime(e.startAt)}</div>
-                        </button>
+                        <EventThumb key={e.id} ev={e} onClick={() => seek(new Date(e.startAt).getTime() - 3000)} onMenu={(x, y) => actions.event({ ...e, cameraName }, x, y)} />
                     ))}
                 </div>
             )}
         </div>
+    );
+}
+
+/** movimento do dia (faixa embaixo da linha do tempo): toque vai para ele; botão direito / toque longo, opções */
+function EventThumb({ ev, onClick, onMenu }: { ev: EventInfo, onClick: () => void, onMenu: (x: number, y: number) => void }) {
+    const lp = useLongPress(onMenu);
+    return (
+        <button className="panel w-36 shrink-0 select-none overflow-hidden text-left hover:border-accent" onClick={onClick} {...lp}>
+            {ev.hasSnapshot
+                ? <img src={urls.eventSnapshot(ev.id)} alt="" loading="lazy" draggable={false} className="pointer-events-none aspect-video w-full bg-stage object-cover" />
+                : <div className="aspect-video w-full bg-stage" />}
+            <div className="px-2 py-1 text-[12px] tabular-nums text-ink-muted">{formatTime(ev.startAt)}</div>
+        </button>
     );
 }
 

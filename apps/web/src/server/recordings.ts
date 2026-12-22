@@ -11,14 +11,18 @@
  *  - Registro do movimento (motionlog): saem as horas inteiras dentro do que saiu (menos as de trecho protegido que ficou).
  *  - O trecho que está sendo gravado agora ainda não está no índice: fica.
  *  - Exportação em andamento no mesmo período e câmera: recusa (o recorder está lendo esses arquivos).
+ * 2026.12.21 - `deleteEvent`: tira só o evento de movimento (e a foto) da lista; o vídeo fica. Para alarme falso.
+ * 2026.12.21 - `protectRange`: protege um trecho já gravado — vira uma gravação manual com aquele horário (vermelho na
+ *   linha do tempo, na lista das manuais; a limpeza não apaga). Tirar a proteção é o mesmo de sempre (removeManual).
  */
 import 'server-only';
 import fs from 'node:fs';
 import { prisma } from '@nvr/db';
-import { motionLogDirRel, type RecordingsDeleteData, type RecordingsDeleteResult } from '@nvr/shared';
+import { motionLogDirRel, type RecordingsDeleteData, type RecordingsDeleteResult, type RecordingsProtectData } from '@nvr/shared';
 import type { AuthInfo } from '@/lib/authenticate';
 import { InputError, NotFoundError } from '@/lib/errors';
 import LogSystem from '@/lib/LogSystem';
+import { getVisibleCamera } from './cameras';
 import { recordingPath } from './files';
 
 const BATCH = 500;
@@ -120,4 +124,29 @@ export async function deleteRecordings(auth: AuthInfo, d: RecordingsDeleteData &
         userId: auth.user.id, cameraIds: ids, startAt: d.startAt, endAt: d.endAt, includeProtected: d.includeProtected,
     });
     return result;
+}
+
+/** 🔐 admin - só o evento de movimento (e a foto); o vídeo continua na linha do tempo */
+export async function deleteEvent(auth: AuthInfo, id: number) {
+    const ev = await prisma.event.findUnique({ where: { id }, select: { id: true, type: true, snapshot: true, cameraId: true, startAt: true } });
+    if (!ev || ev.type !== 'motion') throw new NotFoundError('Evento não encontrado', 261221221001);
+    await prisma.event.delete({ where: { id } });
+    rm(ev.snapshot);
+    LogSystem.info(261221221002, `evento #${id} excluído (o vídeo fica)`, { userId: auth.user.id, cameraId: ev.cameraId, startAt: ev.startAt.toISOString() });
+}
+
+/** quem pode ver a câmera (como a gravação manual) */
+export async function protectRange(auth: AuthInfo, d: RecordingsProtectData) {
+    const cam = await getVisibleCamera(auth, d.cameraId);
+    const start = new Date(d.startAt);
+    const end = new Date(Math.min(new Date(d.endAt).getTime(), Date.now()));
+    if (end <= start) throw new InputError('Esse trecho ainda não foi gravado', 261221222001);
+    const covering = await prisma.event.findFirst({ where: { cameraId: cam.id, type: 'manual', startAt: { lte: start }, OR: [{ endAt: null }, { endAt: { gte: end } }] } });
+    if (covering) return { msg: '261221222002 - Esse trecho já está protegido' };
+    const n = await prisma.segment.count({ where: { cameraId: cam.id, startAt: { lt: end }, endAt: { gt: start } } });
+    if (!n) throw new InputError('Não há gravação nesse trecho', 261221222003);
+    await prisma.event.create({ data: { cameraId: cam.id, type: 'manual', startAt: start, endAt: end } });
+    await prisma.segment.updateMany({ where: { cameraId: cam.id, startAt: { lt: end }, endAt: { gt: start } }, data: { keep: true } });
+    LogSystem.info(261221222004, `trecho protegido: ${cam.name}`, { userId: auth.user.id, cameraId: cam.id, startAt: start.toISOString(), endAt: end.toISOString() });
+    return { msg: '261221222005 - Trecho protegido: a limpeza automática não apaga (aparece em Gravações manuais)' };
 }
