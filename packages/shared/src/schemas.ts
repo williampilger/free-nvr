@@ -6,12 +6,14 @@
  * 2026.12.21 - Câmera com PTZ (ptz); os esquemas do PTZ ficam em ptz.ts
  * 2026.12.21 - Zonas, avisos, alarme e recursos (alerts.ts)
  * 2026.12.21 - Excluir gravações (recordingsDelete); proteger um trecho já gravado (recordingsProtect)
+ * 2026.12.22 - recordingsDelete.ranges: vários intervalos soltos (o vídeo de vários eventos)
  */
 import { z } from 'zod';
 import { DETECT_MODES, OBJECT_LABELS, RECORD_MODES, ROLES, STREAM_MODES, TRANSCODES } from './enums';
 import { RTSP_TRANSPORTS } from './presets';
 import { zodSchema_alarm, zodSchema_alerts, zodSchema_extras, zodSchema_zones } from './alerts';
 import { zodSchema_ptzConfig } from './ptz';
+import { EVENTS_BULK_MAX } from './tags';
 import { SETTINGS_SCHEMA } from './settings';
 
 const name = z.string().trim().min(1, 'Informe o nome').max(60, 'Nome muito longo');
@@ -122,16 +124,28 @@ export const zodSchema_exportCreate = z.object({
 }).refine(d => new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] })
     .refine(d => new Date(d.endAt).getTime() - new Date(d.startAt).getTime() <= EXPORT_MAX_HOURS * 3600_000, { message: `No máximo ${EXPORT_MAX_HOURS} horas por exportação`, path: ['endAt'] });
 
-/** 🔐 admin - apaga as gravações de câmeras num intervalo. dryRun: só conta o que sumiria (a prévia do "Excluir") */
-export const zodSchema_recordingsDelete = z.object({
-    cameraIds: z.array(z.number().int().positive()).min(1, 'Escolha pelo menos uma câmera').max(64),
+const deleteRange = z.object({
+    cameraId: z.number().int().positive(),
     startAt: z.iso.datetime(),
     endAt: z.iso.datetime(),
+}).refine(d => new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] });
+
+/**
+ * 🔐 admin - apaga as gravações de câmeras num intervalo. dryRun: só conta o que sumiria (a prévia do "Excluir")
+ * 2026.12.22 - ou de vários intervalos soltos (`ranges`: o vídeo de vários eventos de uma vez)
+ */
+export const zodSchema_recordingsDelete = z.object({
+    cameraIds: z.array(z.number().int().positive()).max(64).default([]),
+    startAt: z.iso.datetime().optional(),
+    endAt: z.iso.datetime().optional(),
+    ranges: z.array(deleteRange).max(EVENTS_BULK_MAX).default([]),
     /** também as gravações manuais (protegidas da limpeza) */
     includeProtected: z.boolean().default(false),
     dryRun: z.boolean().default(false),
-}).refine(d => new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] });
+}).refine(d => d.ranges.length > 0 || (d.cameraIds.length > 0 && !!d.startAt && !!d.endAt), { message: 'Escolha pelo menos uma câmera', path: ['cameraIds'] })
+    .refine(d => !d.startAt || !d.endAt || new Date(d.endAt) > new Date(d.startAt), { message: 'O fim precisa ser depois do início', path: ['endAt'] });
 export type RecordingsDeleteData = z.input<typeof zodSchema_recordingsDelete>;
+export type RecordingsDeleteParsed = z.output<typeof zodSchema_recordingsDelete>;
 
 /** proteger um trecho já gravado (vira uma gravação manual com esse horário: a limpeza não apaga) */
 export const zodSchema_recordingsProtect = z.object({

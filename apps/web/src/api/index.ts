@@ -10,6 +10,7 @@
  * 2026.12.21 - PTZ (joystick, posição padrão/limites, testar)
  * 2026.12.21 - Avisos por push, modo do alarme, luz/sirene, descobrir recursos da câmera
  * 2026.12.21 - Excluir gravações (recordings.remove)
+ * 2026.12.22 - Tags (tags.*), filtro por tag e ações em massa nos eventos (events.bulk)
  */
 import { toast } from 'react-toastify';
 import { withBase } from '@/lib/basePath';
@@ -18,6 +19,7 @@ import {
     type DiscoveredDevice, type EventInfo, type ExportInfo, type ManualResult, type MotionLogEntry, type OutageInfo, type AlarmMode, type CameraFeatures, type PushDeviceInfo, type PushSubscribeData, type PtzCaps, type PtzCommandInput, type PtzSetup, type PtzStateInfo, type RecordingDays, type SegmentInfo, type Settings, type SettingsInfo,
     type SystemInfo, type UserInfo, type UserSaveData,
     type RecordingsDeleteData, type RecordingsDeleteResult,
+    type EventsBulkData, type EventsBulkResult, type TagInfo, type TagSaveData,
 } from '@nvr/shared';
 
 export type resultType<T> = { conex: boolean, reqStat: number, success: boolean, data: T, msg: string };
@@ -162,8 +164,8 @@ const API = {
         protect: (data: { cameraId: number, startAt: string, endAt: string }) => basicFetch<{ msg: string }>('POST', 'recordings/protect', data, { alertSuccess: true }),
     },
     events: {
-        /** labels: "person,vehicle" (vazio = todos) */
-        list: (q: { cameraId?: number, before?: string, from?: string, limit?: number, labels?: string }) => {
+        /** labels: "person,vehicle" (vazio = todos); tags: "1,2" (com qualquer uma delas) */
+        list: (q: { cameraId?: number, before?: string, from?: string, limit?: number, labels?: string, tags?: string }) => {
             const p = new URLSearchParams();
             for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
             return basicFetch<{ events: EventInfo[], hasMore: boolean }>('GET', `events?${p}`);
@@ -172,6 +174,20 @@ const API = {
         removeManual: (id: number) => basicFetch('DELETE', `events/${id}`, undefined, { alertSuccess: true }),
         /** 🔐 admin: tira o evento de movimento (e a foto) da lista; o vídeo fica */
         remove: (id: number) => basicFetch('DELETE', `events/${id}`, undefined, { alertSuccess: true }),
+        /** vários de uma vez (tirar a proteção e excluir: admin). `alertSuccess`: mostra o resumo */
+        bulk: (data: EventsBulkData, alertSuccess = true) => basicFetch<{ result: EventsBulkResult }>('POST', 'events/bulk', data, { alertSuccess: false }).then(r => {
+            if (r.success && alertSuccess) toast.success(cleanMsg(r.data.result.msg));
+            return r;
+        }),
+    },
+    tags: {
+        list: (opts?: FetchOptions) => basicFetch<{ tags: TagInfo[] }>('GET', 'tags', undefined, opts),
+        /** nome que já existe devolve a existente (created: false) */
+        create: (data: TagSaveData) => basicFetch<{ tag: TagInfo, created: boolean }>('POST', 'tags', data),
+        /** 🔐 admin */
+        update: (id: number, data: TagSaveData) => basicFetch<{ tag: TagInfo }>('PUT', `tags/${id}`, data, { alertSuccess: false }),
+        /** 🔐 admin: sai de todos os eventos */
+        remove: (id: number) => basicFetch('DELETE', `tags/${id}`, undefined, { alertSuccess: true }),
     },
     discover: {
         scan: () => basicFetch<{ devices: DiscoveredDevice[], subnets: string[] }>('GET', 'discover', undefined, { retryAttempts: 0 }),

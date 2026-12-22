@@ -4,6 +4,7 @@
  * by: will.i.am                   |  github.com/williampilger
  *
  * 2026.12.14 - Peças comuns da área Configurar: abas e ajustes (com a trava do .env)
+ * 2026.12.22 - Aba Tags
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { settingEnvName, type SettingKey, type Settings, type SettingsInfo } from '@nvr/shared';
@@ -15,6 +16,7 @@ export const ConfigTabs = () => (
         { href: '/config', label: 'Geral' },
         { href: '/config/cameras', label: 'Câmeras' },
         { href: '/config/usuarios', label: 'Usuários' },
+        { href: '/config/tags', label: 'Tags' },
         { href: '/config/backup', label: 'Backup' },
     ]} />
 );

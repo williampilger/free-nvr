@@ -24,6 +24,7 @@
  * 2026.12.21 - PTZ: no ao vivo, joystick sobre o vídeo (PtzPad) para quem pode mover; botão para mostrar/esconder.
  * 2026.12.21 - Ao vivo: Falar (microfone para a câmera), Luz e Sirene (ONVIF), quando a câmera tem.
  * 2026.12.21 - Botão direito / toque longo na linha do tempo e nos movimentos do dia: opções (RecordingActions).
+ * 2026.12.22 - Tags: no vídeo enquanto o evento toca, nos movimentos do dia e na linha do tempo.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdCampaign, MdForward10, MdLightbulb, MdLock, MdLightbulbOutline, MdMic, MdMicOff, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
@@ -38,6 +39,7 @@ import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
 import Timeline from '@/components/Timeline';
 import { useLongPress } from '@/components/ContextMenu';
 import { useRecordingActions } from '@/components/RecordingActions';
+import { TagChips, tagsAt } from '@/components/Tags';
 import { useDesktop } from '@/components/useMediaQuery';
 import { outageAt, outageNotice, segmentIndexAt } from '@/lib/segments';
 import { Segmented } from '@/components/ui';
@@ -354,6 +356,7 @@ export default function CameraView({ cameraId, cameraName = 'Câmera', allowLive
                     {!live && seg?.quality === 'sub' && <span className="chip bg-warn text-ink-inverse" title="A imagem principal não estava disponível neste trecho">Baixa definição</span>}
                     {!live && rate !== 1 && <span className="chip bg-overlay-strong text-ink">{rate}x</span>}
                     {atEvent?.label && <LabelChip label={atEvent.label} />}
+                    {!live && <TagChips tags={tagsAt(data.events, position)} />}
                 </div>
                 {live && ptz?.canMove && showPtz && <PtzPad cameraId={cameraId} ptz={ptz} admin={admin} onChanged={onPtzChange} />}
             </div>
@@ -435,6 +438,8 @@ function EventThumb({ ev, onClick, onMenu }: { ev: EventInfo, onClick: () => voi
             {ev.hasSnapshot
                 ? <img src={urls.eventSnapshot(ev.id)} alt="" loading="lazy" draggable={false} className="pointer-events-none aspect-video w-full bg-stage object-cover" />
                 : <div className="aspect-video w-full bg-stage" />}
+            {/* em cima do pé da foto (w-36 = 144 px: foto 16:9 de 81 px) */}
+            {ev.tags.length > 0 && <TagChips tags={ev.tags} small max={2} className="pointer-events-none absolute inset-x-1 top-[61px]" />}
             <div className="px-2 py-1 text-[12px] tabular-nums text-ink-muted">{formatTime(ev.startAt)}</div>
         </button>
     );

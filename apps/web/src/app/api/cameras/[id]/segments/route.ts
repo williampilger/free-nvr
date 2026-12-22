@@ -5,6 +5,7 @@
  * 2026.12.14 - Trechos gravados de uma câmera num intervalo (linha do tempo)
  * 2026.12.20 - `motionLog`: há registro do movimento (diagnóstico) em algum dia do intervalo
  * 2026.12.21 - `outages`: quando a câmera ficou sem imagem ou o gravador esteve parado
+ * 2026.12.22 - Eventos com as tags
  */
 import fs from 'node:fs';
 import { prisma } from '@nvr/db';
@@ -12,7 +13,7 @@ import { motionLogDirRel, type EventInfo, type OutageInfo, type SegmentInfo } fr
 import { idParam, route } from '@/lib/authenticate';
 import { InputError } from '@/lib/errors';
 import { getVisibleCamera } from '@/server/cameras';
-import { toEventInfo } from '@/server/events';
+import { EVENT_TAGS, toEventInfo } from '@/server/events';
 import { recordingPath } from '@/server/files';
 
 /** há pasta do registro do movimento para algum dia (UTC) do intervalo */
@@ -31,7 +32,7 @@ export const GET = route<{ id: string }>({}, async ({ req, params, auth }) => {
     if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to <= from || to.getTime() - from.getTime() > 3 * 86_400_000) throw new InputError('Intervalo inválido', 261214191001);
     const [segs, evs, outs] = await Promise.all([
         prisma.segment.findMany({ where: { cameraId: c.id, startAt: { lt: to }, endAt: { gt: from } }, orderBy: { startAt: 'asc' } }),
-        prisma.event.findMany({ where: { cameraId: c.id, startAt: { lt: to }, OR: [{ endAt: null }, { endAt: { gt: from } }] }, orderBy: { startAt: 'asc' } }),
+        prisma.event.findMany({ where: { cameraId: c.id, startAt: { lt: to }, OR: [{ endAt: null }, { endAt: { gt: from } }] }, include: EVENT_TAGS, orderBy: { startAt: 'asc' } }),
         // gravador parado vale para todas as câmeras, mas só depois que esta existia
         prisma.outage.findMany({
             where: { startAt: { lt: to }, AND: [{ OR: [{ cameraId: c.id }, { kind: 'system', endAt: { gt: c.createdAt } }] }, { OR: [{ endAt: null }, { endAt: { gt: from } }] }] },

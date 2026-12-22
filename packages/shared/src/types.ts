@@ -6,6 +6,7 @@
  * 2026.12.21 - PTZ: CameraInfo.ptz (resumo para quem vê) e CameraDetail.ptzConfig (admin)
  * 2026.12.21 - Zonas, avisos, alarme, luz/sirene/falar
  * 2026.12.21 - RecordingsDeleteResult (excluir gravações); EventInfo.protectedBy
+ * 2026.12.22 - Tags: TagInfo, EventInfo.tags, EventsBulkResult
  */
 import type { DetectMode, ObjectLabel, OutageKind, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
@@ -97,7 +98,15 @@ export type EventInfo = {
     box: [number, number, number, number] | null,
     /** 2026.12.21 - gravação manual (id) que protege este movimento da limpeza (a própria, se é manual); null = não */
     protectedBy: number | null,
+    /** 2026.12.22 - tags do evento (por nome) */
+    tags: TagInfo[],
 };
+
+/** 2026.12.22 - tag (etiqueta). `events`: em quantos eventos está (só na lista das tags) */
+export type TagInfo = { id: number, name: string, color: string, events?: number };
+
+/** o que a ação em massa fez (`skipped`: eventos em que não se aplicava, ex.: já protegido; `msg`: o resumo) */
+export type EventsBulkResult = { done: number, skipped: number, msg: string };
 
 /** gravação manual: em andamento desde (ISO) e, ao parar, a exportação criada para baixar */
 export type ManualResult = { manualSince: string | null, exportId: number | null };

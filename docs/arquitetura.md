@@ -83,7 +83,13 @@ Todos com `network_mode: host`. Só ficam abertas na rede: **PORT** (web, padrã
 
 ## Excluir gravações (admin)
 
-`POST /api/recordings/delete` (`apps/web/src/server/recordings.ts`), com `dryRun` para a prévia. Apaga os trechos (arquivo + linha) que encostam no intervalo, os eventos de movimento cujo vídeo sumiu (com a foto) e as horas inteiras do registro do movimento; trechos `keep` e gravações manuais só com `includeProtected`. Recusa se houver exportação `pending/waiting/running` no mesmo período e câmera (o recorder está lendo os arquivos). É a web que apaga (mesma pasta montada); o recorder só indexa arquivos novos, então não traz nada de volta. O trecho aberto (ainda não indexado) fica.
+`POST /api/recordings/delete` (`apps/web/src/server/recordings.ts`), com `dryRun` para a prévia. Apaga os trechos (arquivo + linha) que encostam no intervalo, os eventos de movimento cujo vídeo sumiu (com a foto) e as horas inteiras do registro do movimento; trechos `keep` e gravações manuais só com `includeProtected`. Recusa se houver exportação `pending/waiting/running` no mesmo período e câmera (o recorder está lendo os arquivos). É a web que apaga (mesma pasta montada); o recorder só indexa arquivos novos, então não traz nada de volta. O trecho aberto (ainda não indexado) fica. Também aceita `ranges` (um intervalo por câmera, soltos: o vídeo de vários eventos selecionados em Eventos); os da mesma câmera que se encostam viram um só, e o que se repete entre eles conta uma vez.
+
+## Tags e ações em massa nos eventos
+
+- `Tag` (nome único sem olhar maiúsculas, cor da paleta `TAG_COLORS`) e `EventTag` (evento × tag, `onDelete: Cascade` dos dois lados): a tag some junto com o evento (retenção, exclusão, "Tirar a proteção" de uma gravação manual) e sai de todos os eventos quando é excluída. Não entra no backup da configuração (como o índice).
+- `GET/POST /api/tags` (quem está logado; criar com um nome que já existe devolve a existente), `PUT/DELETE /api/tags/:id` (admin). Os eventos vêm com `tags` em `/api/events` (filtro `tags=1,2`: qualquer uma; aí entram também as gravações manuais) e em `/api/cameras/:id/segments`.
+- `POST /api/events/bulk` (`eventsBulk` em `apps/web/src/server/events.ts`): `tag`, `untag`, `protect` (vira gravação manual, ±5 s, como no menu do evento), `unprotect` e `delete` (só o evento; admin). Só valem os eventos das câmeras que a pessoa vê. Excluir com o vídeo vai por `recordings/delete` com `ranges`.
 
 ## Principal "não ao vivo" e arquivos deformados
 

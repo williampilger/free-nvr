@@ -14,14 +14,16 @@
  * Sem gravação no horário: o quadro diz isso (nunca uma tela preta muda); arquivo com problema diz o motivo.
  * 2026.12.20 - `motionLog`: desenha o registro do movimento por cima (MotionOverlay).
  * 2026.12.21 - Horário sem gravação dentro de uma queda diz "Câmera sem imagem" / "Gravador parado" e o período.
+ * 2026.12.22 - `tags`: as tags do evento que está tocando, num canto do quadro.
  */
 import { useEffect, useRef, useState } from 'react';
 import { MdFullscreen, MdFullscreenExit, MdVideocamOff } from 'react-icons/md';
-import type { CameraInfo, OutageInfo, SegmentInfo } from '@nvr/shared';
+import type { CameraInfo, OutageInfo, SegmentInfo, TagInfo } from '@nvr/shared';
 import { urls } from '@/api';
 import { outageAt, outageNotice, segmentAt } from '@/lib/segments';
 import MotionOverlay from '@/components/MotionOverlay';
 import SegmentVideo, { type PlayerHandle } from '@/components/SegmentVideo';
+import { TagChips } from '@/components/Tags';
 
 type PlayState = 'loading' | 'waiting' | 'playing' | 'novideo' | 'error';
 
@@ -55,12 +57,14 @@ type Props = {
     motionLog?: boolean;
     /** quedas do dia: horário sem gravação dentro de uma diz por quê */
     outages?: OutageInfo[];
+    /** tags do evento no horário que está tocando */
+    tags?: TagInfo[];
 };
 
 const startOf = (s: SegmentInfo) => new Date(s.startAt).getTime();
 const endOf = (s: SegmentInfo) => new Date(s.endAt).getTime();
 
-export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax, motionLog, outages }: Props) {
+export default function PlaybackTile({ camera, segments, pos, seekN, playing, rate, master, audio, hold, onTime, onEnded, onBuffering, maximized, onToggleMax, motionLog, outages, tags }: Props) {
     const video = useRef<PlayerHandle | null>(null);
     /** tocando pelo decodificador do app (H.265 que o navegador não mostra) */
     const [soft, setSoft] = useState(false);
@@ -150,6 +154,7 @@ export default function PlaybackTile({ camera, segments, pos, seekN, playing, ra
             {seg && state === 'error' && <Notice title="Não foi possível tocar este trecho" detail={error ?? undefined} icon />}
             {seg && slow && (state === 'loading' || state === 'waiting') && <Notice title={state === 'loading' ? 'Carregando...' : 'Aguardando imagem...'} />}
 
+            {!!tags?.length && seg && <TagChips tags={tags} small max={4} className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5" />}
             <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-1 bg-gradient-to-b from-overlay-strong to-transparent px-2 py-1">
                 <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-[13px] font-semibold text-ink">{camera.name}</span>

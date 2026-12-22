@@ -20,6 +20,7 @@
  * 2026.12.21 - iPhone: com o menu aberto por cima, o "soltar o dedo" do toque longo não chegava aqui; o dedo ficava
  *   "apertado" para sempre e todo toque seguinte virava pinça (não dava mais para navegar). Agora o toque longo esquece
  *   os dedos, e todo toque que começa sozinho (isPrimary) começa um gesto novo.
+ * 2026.12.22 - Evento com tag: risco no meio da faixa, na cor da (primeira) tag; passar o mouse mostra as tags.
  */
 import { useEffect, useMemo, useRef, useState, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent } from 'react';
 import { LONG_PRESS_MS } from './ContextMenu';
@@ -31,6 +32,7 @@ type Range = { s: number, e: number };
 const OUTAGE_CLASS: Record<OutageInfo['kind'], string> = { camera: 'tl-offline', system: 'tl-down', detection: 'tl-nodetect' };
 
 type OutageBlock = Range & { kind: OutageInfo['kind'], reason: string | null, open: boolean };
+type TagBlock = Range & { id: number, color: string, title: string };
 
 function merge(items: Range[], gapMs: number): Range[] {
     const out: Range[] = [];
@@ -150,9 +152,14 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
             ...r.events.filter(e => e.type === 'manual').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })),
         ], 5000),
         motion: merge(r.events.filter(e => e.type === 'motion').map(e => ({ s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now() })), 2000),
+        tagged: r.events.filter(e => e.tags?.length).map((e): TagBlock => ({
+            id: e.id, s: new Date(e.startAt).getTime(), e: e.endAt ? new Date(e.endAt).getTime() : Date.now(), color: e.tags[0].color,
+            title: `${e.tags.map(t => t.name).join(', ')} · ${formatTime(e.startAt, false)}`,
+        })),
         outages: (r.outages ?? []).map((o): OutageBlock => ({ s: new Date(o.startAt).getTime(), e: o.endAt ? new Date(o.endAt).getTime() : Date.now(), kind: o.kind, reason: o.reason, open: !o.endAt })),
     })), [rows]);
     const outageKinds = useMemo(() => new Set(rowBlocks.flatMap(r => r.outages.map(o => o.kind))), [rowBlocks]);
+    const tagColor = useMemo(() => rowBlocks.find(r => r.tagged.length)?.tagged[0].color ?? null, [rowBlocks]);
     const outageTitle = (o: OutageBlock) => `${OUTAGE_KIND_LABEL[o.kind]}: ${formatTime(o.s, false)} - ${o.open ? 'agora' : formatTime(o.e, false)}${o.reason ? `\n${o.reason}` : ''}`;
 
     const ticks = useMemo(() => {
@@ -314,6 +321,10 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                             {r.rec.filter(inView).map(b => <div key={`r${b.s}`} className="absolute inset-y-0.5 rounded-[3px] bg-tl-rec" style={blockStyle(b)} />)}
                             {r.motion.filter(inView).map(b => <div key={`m${b.s}`} className="absolute bottom-0.5 h-1/3 rounded-[2px] bg-tl-motion" style={blockStyle(b)} />)}
                             {r.manual.filter(inView).map(b => <div key={`k${b.s}`} className="absolute top-0.5 h-1/3 rounded-[2px] bg-tl-manual" style={blockStyle(b)} />)}
+                            {r.tagged.filter(inView).map(b => (
+                                <div key={`t${b.id}`} className="absolute top-1/2 h-1.5 -translate-y-1/2 rounded-full shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+                                    style={{ ...blockStyle(b), minWidth: 6, backgroundColor: b.color }} title={`Tags: ${b.title}`} />
+                            ))}
                             {r.label && rows.length > 1 && <span className="pointer-events-none absolute left-1 top-1/2 max-w-[40%] -translate-y-1/2 truncate rounded bg-overlay px-1 text-[10px] leading-4 text-ink">{r.label}</span>}
                         </div>
                     ))}
@@ -351,6 +362,7 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-sub" /> Gravado pela secundária</span>
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-motion" /> Movimento</span>
                 <span className="inline-flex items-center gap-1"><span className="inline-block h-2 w-3 rounded-sm bg-tl-manual" /> Manual (protegida)</span>
+                {tagColor && <span className="inline-flex items-center gap-1"><span className="inline-block h-1.5 w-3 rounded-full" style={{ backgroundColor: tagColor }} /> Com tag</span>}
                 {outageKinds.has('camera') && <span className="inline-flex items-center gap-1"><span className="tl-offline inline-block h-2 w-3 rounded-sm" /> Câmera sem imagem</span>}
                 {outageKinds.has('system') && <span className="inline-flex items-center gap-1"><span className="tl-down inline-block h-2 w-3 rounded-sm" /> Gravador parado</span>}
                 {outageKinds.has('detection') && <span className="inline-flex items-center gap-1"><span className="tl-nodetect inline-block h-2 w-3 rounded-sm" /> Detecção parada</span>}

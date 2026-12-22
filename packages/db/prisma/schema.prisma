@@ -16,6 +16,7 @@
 // 2026.12.21 - OutageKind.detection: a detecção de movimento ficou sem imagem com a gravação rodando
 // 2026.12.21 - PTZ: Camera.ptz (configuração, JSON) e PtzState (posição, quem está mexendo, o que a câmera suporta)
 // 2026.12.21 - Zonas, avisos, alarme e recursos (luz/sirene/falar) na câmera (JSON); PushSubscription (aparelhos)
+// 2026.12.22 - Tags (etiquetas) nos eventos e gravações manuais: Tag + EventTag
 // ─────────────────────────────────────────────────────────────────────────────
 
 generator client {
@@ -314,11 +315,40 @@ model Event {
   /// caixa do rótulo principal na foto, normalizada: [x, y, largura, altura]
   box      String?
 
-  Camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+  Camera Camera     @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+  Tags   EventTag[]
 
   @@index([cameraId, startAt])
   @@index([startAt])
   @@map("events")
+}
+
+/// 2026.12.22 - Tag (etiqueta) que a pessoa põe em eventos e gravações manuais ("entrega", "suspeito"...).
+/// Nome único (sem diferenciar maiúsculas: conferido na web). Excluir a tag tira ela de todos os eventos.
+model Tag {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  /// cor do selo (#rrggbb, da paleta TAG_COLORS em @nvr/shared)
+  color     String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  Events EventTag[]
+
+  @@map("tags")
+}
+
+/// 2026.12.22 - Tag num evento. Some junto com o evento (retenção, exclusão) ou com a tag.
+model EventTag {
+  eventId   Int      @map("event_id")
+  tagId     Int      @map("tag_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  Event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  Tag   Tag   @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, tagId])
+  @@index([tagId])
+  @@map("event_tags")
 }
 
 /// 2026.12.21 - Período sem imagem, escrito pelo recorder (outage.ts). A linha do tempo mostra listrado.

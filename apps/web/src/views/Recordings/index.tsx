@@ -17,13 +17,15 @@
  *   dia todo de uma vez.
  * 2026.12.21 - Botão direito / toque longo na linha do tempo: opções do trecho ali (exportar, excluir, baixar, marcar no
  *   recorte, copiar o link) — RecordingActions.
+ * 2026.12.22 - Tags: aparecem no quadro enquanto o evento toca, na linha do tempo (risco colorido), na lista das
+ *   gravações manuais e numa lista "Com tag" do dia; "Tags" no menu do evento/linha do tempo e nas listas.
  * URL: ?cameras=1,3&t=ISO (recarregar ou mandar o link abre no mesmo ponto). ?camera=1 também vale.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
     MdCalendarMonth, MdChevronLeft, MdChevronRight, MdContentCut, MdForward30, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay30,
-    MdDeleteForever, MdShield, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp,
+    MdDeleteForever, MdLabel, MdShield, MdSkipNext, MdSkipPrevious, MdVolumeOff, MdVolumeUp,
 } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import { EXPORT_MAX_HOURS, formatDate, formatTime, toDateKey, type CameraInfo, type EventInfo, type OutageInfo, type SegmentInfo } from '@nvr/shared';
@@ -36,6 +38,7 @@ import Timeline from '@/components/Timeline';
 import { Checkbox, Empty, Modal, Segmented, Spinner, useConfirm } from '@/components/ui';
 import DeleteRecordings, { type DeleteRecordingsTarget } from '@/components/DeleteRecordings';
 import { useRecordingActions } from '@/components/RecordingActions';
+import { TagChips, tagsAt } from '@/components/Tags';
 import { useDesktop } from '@/components/useMediaQuery';
 import { segmentAt } from '@/lib/segments';
 import PlaybackTile from './PlaybackTile';
@@ -285,7 +288,7 @@ export default function RecordingsView() {
                         master={id === masterId} audio={audio && id === (masterId ?? selected[0])} hold={buffering}
                         onTime={t => setPos(t)} onEnded={onMasterEnded} onBuffering={setBuffering}
                         maximized={maxId === id} onToggleMax={selected.length > 1 ? () => setMaxId(m => (m === id ? null : id)) : undefined}
-                        motionLog={!!data[id]?.motionLog && showMotion} outages={data[id]?.outages} />
+                        motionLog={!!data[id]?.motionLog && showMotion} outages={data[id]?.outages} tags={tagsAt(data[id]?.events, pos)} />
                 ))}
             </div>
         </div>
@@ -356,6 +359,9 @@ export default function RecordingsView() {
         </div>
     );
 
+    const tagButton = (e: EventInfo) => (
+        <button className="btn btn-ghost btn-xs" onClick={() => actions.tags([e])} title={e.tags.length ? 'Tags' : 'Pôr tag'} aria-label="Tags"><MdLabel /></button>
+    );
     const manualList = manuals.length > 0 && (
         <div className="panel p-3">
             <div className="mb-1 flex items-center gap-1 font-semibold"><MdShield className="text-tl-manual" /> Gravações manuais</div>
@@ -364,11 +370,31 @@ export default function RecordingsView() {
                     <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                         <button className="min-w-0 text-left hover:text-accent" onClick={() => seek(startOf(e))}>
                             <span className="font-medium">{e.cameraName}</span> <span className="tabular-nums text-ink-muted">{formatTime(e.startAt)} - {e.endAt ? formatTime(e.endAt) : 'gravando'}</span>
+                            {e.tags.length > 0 && <TagChips tags={e.tags} small className="mt-0.5" />}
                         </button>
                         <span className="flex gap-1">
+                            {tagButton(e)}
                             {e.endAt && <button className="btn btn-ghost btn-xs" onClick={() => void doExport([e.cameraId], startOf(e), endOf({ endAt: e.endAt! }))}>Exportar</button>}
                             {admin && e.endAt && <button className="btn btn-ghost btn-xs" onClick={() => void unprotect(e)}>Tirar proteção</button>}
                         </span>
+                    </li>
+                ))}
+            </ul>
+        </div>
+    );
+    /** movimentos do dia com tag (as gravações manuais com tag estão na lista delas) */
+    const tagged = allEvents.filter(e => e.tags.length);
+    const taggedList = tagged.length > 0 && (
+        <div className="panel p-3">
+            <div className="mb-1 flex items-center gap-1 font-semibold"><MdLabel className="text-accent" /> Com tag</div>
+            <ul className="divide-y divide-line text-[13px]">
+                {tagged.map(e => (
+                    <li key={e.id} className="flex items-center justify-between gap-2 py-1.5">
+                        <button className="min-w-0 text-left hover:text-accent" onClick={() => seek(startOf(e) - 3000)}>
+                            <span className="font-medium">{e.cameraName}</span> <span className="tabular-nums text-ink-muted">{formatTime(e.startAt)}</span>
+                            <TagChips tags={e.tags} small className="mt-0.5" />
+                        </button>
+                        {tagButton(e)}
                     </li>
                 ))}
             </ul>
@@ -414,6 +440,7 @@ export default function RecordingsView() {
                         <div className="panel p-3"><Calendar value={dayKey} onChange={changeDay} cameraIds={selected} /></div>
                         <div className="panel p-3"><div className="mb-1 font-semibold">Câmeras</div>{cameraPicker}</div>
                         {manualList}
+                        {taggedList}
                     </aside>
                     <section className="flex min-w-0 flex-col gap-3">
                         {tiles}
@@ -446,6 +473,7 @@ export default function RecordingsView() {
                     {timeline}
                     {cutPanel}
                     {manualList}
+                    {taggedList}
                 </div>
             </div>
             <Modal open={calOpen} onClose={() => setCalOpen(false)} title="Escolha o dia">

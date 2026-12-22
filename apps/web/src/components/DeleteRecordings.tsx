@@ -5,6 +5,7 @@
  *
  * 2026.12.21 - Excluir gravações (admin): mostra antes o que vai sumir (prévia no servidor) e só apaga ao confirmar.
  * Usado no recorte das Gravações (intervalo/dia) e em Configurar → câmera (tudo da câmera).
+ * 2026.12.22 - `ranges`: vários intervalos soltos (o vídeo de vários eventos selecionados na tela Eventos)
  */
 import { useEffect, useState } from 'react';
 import { MdDeleteForever } from 'react-icons/md';
@@ -19,6 +20,8 @@ export interface DeleteRecordingsTarget {
     endAt: number
     /** o que a pessoa escolheu, em palavras ("21/12 das 10:00 às 10:15", "todas as gravações") */
     what: string
+    /** em vez de um intervalo para todas as câmeras: um intervalo para cada item (startAt/endAt ficam só de referência) */
+    ranges?: { cameraId: number, startAt: number, endAt: number }[]
 }
 
 export default function DeleteRecordings({ target, onClose, onDone }: { target: DeleteRecordingsTarget | null, onClose: () => void, onDone?: () => void }) {
@@ -26,12 +29,10 @@ export default function DeleteRecordings({ target, onClose, onDone }: { target: 
     const [preview, setPreview] = useState<RecordingsDeleteResult | null>(null);
     const [busy, setBusy] = useState(false);
 
-    const body = target && {
-        cameraIds: target.cameras.map(c => c.id),
-        startAt: new Date(target.startAt).toISOString(),
-        endAt: new Date(target.endAt).toISOString(),
-        includeProtected,
-    };
+    const iso = (t: number) => new Date(t).toISOString();
+    const body = target && (target.ranges
+        ? { ranges: target.ranges.map(r => ({ cameraId: r.cameraId, startAt: iso(r.startAt), endAt: iso(r.endAt) })), includeProtected }
+        : { cameraIds: target.cameras.map(c => c.id), startAt: iso(target.startAt), endAt: iso(target.endAt), includeProtected });
     const key = JSON.stringify(body);
 
     useEffect(() => {

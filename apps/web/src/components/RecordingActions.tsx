@@ -11,9 +11,11 @@
  *    o evento com o vídeo.
  * Excluir abre a mesma prévia do "Excluir gravações" (DeleteRecordings).
  * Proteger (qualquer um que vê a câmera): vira uma gravação manual com aquele horário. Tirar a proteção (admin).
+ * 2026.12.22 - Tags: "Tags" no menu do evento e no da linha do tempo (o movimento ou a gravação manual que está ali);
+ *   as tags do evento aparecem no cabeçalho do menu.
  */
 import { useRouter } from 'next/navigation';
-import { MdContentCut, MdDelete, MdDeleteForever, MdDownload, MdImage, MdLink, MdMovie, MdPlayArrow, MdRemoveModerator, MdShield } from 'react-icons/md';
+import { MdContentCut, MdDelete, MdDeleteForever, MdDownload, MdImage, MdLabel, MdLink, MdMovie, MdPlayArrow, MdRemoveModerator, MdShield } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import { useState } from 'react';
 import { EXPORT_MAX_HOURS, formatDate, formatDuration, formatTime, OBJECT_LABEL_NAME, type EventInfo, type SegmentInfo } from '@nvr/shared';
@@ -22,6 +24,7 @@ import { withBase } from '@/lib/basePath';
 import { useIsAdmin } from './Account';
 import { useContextMenu, type MenuItem } from './ContextMenu';
 import DeleteRecordings, { type DeleteRecordingsTarget } from './DeleteRecordings';
+import { TagChips, useTagPicker, type TagsApplied } from './Tags';
 import { useConfirm } from './ui';
 
 /** folga em volta do movimento (o começo e o fim, que a detecção pega com atraso) */
@@ -58,12 +61,21 @@ export function useRecordingActions(opts: {
     onPlay?: (cameraId: number, t: number) => void
     /** algo foi excluído: recarregar */
     onChanged?: () => void
+    /** tags postas/tiradas (sem: onChanged) */
+    onTagsChanged?: TagsApplied
 } = {}) {
     const admin = useIsAdmin();
     const router = useRouter();
     const menu = useContextMenu();
     const { confirm, node: confirmNode } = useConfirm();
     const [toDelete, setToDelete] = useState<DeleteRecordingsTarget | null>(null);
+    const picker = useTagPicker({ onApplied: (ids, tag, on) => (opts.onTagsChanged ? opts.onTagsChanged(ids, tag, on) : opts.onChanged?.()) });
+    const tagItem = (e: EventInfo): MenuItem => ({
+        icon: <MdLabel />, label: e.tags.length ? 'Tags' : 'Pôr tag',
+        hint: e.tags.length ? e.tags.map(t => t.name).join(', ') : `Marcar ${e.type === 'manual' ? 'a gravação manual' : 'o movimento'} para achar depois`,
+        onClick: () => picker.open([e]),
+    });
+    const withTags = (text: string, e: EventInfo | undefined) => (e?.tags.length ? <>{text}<TagChips tags={e.tags} small className="mt-1" /></> : text);
 
     const doExport = async (cameraId: number, r: Range) => {
         if (r.e - r.s > EXPORT_MAX_HOURS * 3600_000) { toast.error(`No máximo ${EXPORT_MAX_HOURS} horas por exportação`); return; }
@@ -120,7 +132,7 @@ export function useRecordingActions(opts: {
         const seg = covering.find(s => s.quality !== 'sub') ?? covering[0];
         const segR = seg && { s: new Date(seg.startAt).getTime(), e: new Date(seg.endAt).getTime() };
         const items: MenuItem[] = [];
-        if (ev) items.push(...eventVideoItems(ev, evRange(ev)));
+        if (ev) items.push(tagItem(ev), ...eventVideoItems(ev, evRange(ev)));
         if (seg && segR) {
             if (items.length) items.push('sep');
             items.push({ icon: <MdMovie />, label: 'Exportar este trecho', hint: `${span(segR)}${seg.quality === 'sub' ? ' · imagem secundária' : ''}`, onClick: () => void doExport(a.cameraId, segR) });
@@ -137,7 +149,7 @@ export function useRecordingActions(opts: {
         menu.open({
             x: a.x, y: a.y,
             title: a.cameraName,
-            subtitle: `${formatDate(a.t)} ${formatTime(a.t)}${ev ? ` · ${ev.type === 'manual' ? 'gravação manual' : ev.label ? OBJECT_LABEL_NAME[ev.label] : 'movimento'}` : ''}`,
+            subtitle: withTags(`${formatDate(a.t)} ${formatTime(a.t)}${ev ? ` · ${ev.type === 'manual' ? 'gravação manual' : ev.label ? OBJECT_LABEL_NAME[ev.label] : 'movimento'}` : ''}`, ev),
             items,
         });
     };
@@ -149,6 +161,7 @@ export function useRecordingActions(opts: {
         const dur = e.endAt ? ` · ${formatDuration((new Date(e.endAt).getTime() - t0) / 1000)}` : ' · agora';
         const items: MenuItem[] = [
             { icon: <MdPlayArrow />, label: 'Assistir', onClick: () => play(e.cameraId, t0 - 3000) },
+            tagItem(e),
             ...eventVideoItems(e, r),
         ];
         if (e.hasSnapshot) items.push({ icon: <MdImage />, label: 'Ver a foto', onClick: () => window.open(urls.eventSnapshot(e.id), '_blank') });
@@ -165,15 +178,16 @@ export function useRecordingActions(opts: {
             });
         }
         items.push('sep', { icon: <MdLink />, label: 'Copiar o link deste momento', onClick: () => void copyLink(e.cameraId, t0 - 3000) });
-        menu.open({ x, y, title: `${e.cameraName}${e.label ? ` · ${OBJECT_LABEL_NAME[e.label]}` : e.type === 'manual' ? ' · gravação manual' : ''}`, subtitle: `${formatDate(t0)} ${formatTime(t0)}${dur}`, items });
+        menu.open({ x, y, title: `${e.cameraName}${e.label ? ` · ${OBJECT_LABEL_NAME[e.label]}` : e.type === 'manual' ? ' · gravação manual' : ''}`, subtitle: withTags(`${formatDate(t0)} ${formatTime(t0)}${dur}`, e), items });
     };
 
     const node = (
         <>
             {menu.node}
             {confirmNode}
+            {picker.node}
             <DeleteRecordings target={toDelete} onClose={() => setToDelete(null)} onDone={() => opts.onChanged?.()} />
         </>
     );
-    return { atTime, event, node };
+    return { atTime, event, tags: picker.open, node };
 }
