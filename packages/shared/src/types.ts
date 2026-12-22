@@ -5,7 +5,7 @@
  * 2026.12.14 - Tipos das respostas da API (datas sempre como string ISO)
  * 2026.12.21 - PTZ: CameraInfo.ptz (resumo para quem vê) e CameraDetail.ptzConfig (admin)
  * 2026.12.21 - Zonas, avisos, alarme, luz/sirene/falar
- * 2026.12.21 - RecordingsDeleteResult (excluir gravações)
+ * 2026.12.21 - RecordingsDeleteResult (excluir gravações); EventInfo.protectedBy
  */
 import type { DetectMode, ObjectLabel, OutageKind, Quality, RecordMode, Role, StreamMode, Transcode } from './enums';
 import type { ConnectionValues } from './presets';
@@ -95,6 +95,8 @@ export type EventInfo = {
     label: ObjectLabel | null,
     /** caixa do rótulo na foto, normalizada [x, y, largura, altura] */
     box: [number, number, number, number] | null,
+    /** 2026.12.21 - gravação manual (id) que protege este movimento da limpeza (a própria, se é manual); null = não */
+    protectedBy: number | null,
 };
 
 /** gravação manual: em andamento desde (ISO) e, ao parar, a exportação criada para baixar */

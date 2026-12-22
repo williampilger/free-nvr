@@ -17,6 +17,9 @@
  * 2026.12.21 - Listrado âmbar = detecção parada (a câmera gravava, mas o movimento não era detectado).
  * 2026.12.21 - `onContext`: botão direito (computador) ou toque longo parado (celular) num ponto: o horário e a linha
  *   (câmera) embaixo, para o menu de opções (exportar/excluir o trecho...). O toque longo não vira clique nem arrasto.
+ * 2026.12.21 - iPhone: com o menu aberto por cima, o "soltar o dedo" do toque longo não chegava aqui; o dedo ficava
+ *   "apertado" para sempre e todo toque seguinte virava pinça (não dava mais para navegar). Agora o toque longo esquece
+ *   os dedos, e todo toque que começa sozinho (isPrimary) começa um gesto novo.
  */
 import { useEffect, useMemo, useRef, useState, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent } from 'react';
 import { LONG_PRESS_MS } from './ContextMenu';
@@ -183,19 +186,25 @@ export default function Timeline({ day, rows, position, live, onSeek, mode = 'nv
         // botão direito/do meio: não é clique nem arrasto (o direito abre o menu, em onContextMenu)
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         stopPress();
+        // primeiro dedo de um gesto novo: o que ficou de antes (soltar que não chegou) não conta
+        if (e.isPrimary) { pointers.current.clear(); pinch.current = null; }
         if (onContext && e.pointerType !== 'mouse' && pointers.current.size === 0) {
             const { clientX, clientY, target } = e;
             press.current = setTimeout(() => {
                 press.current = null;
                 if (pointers.current.size !== 1 || drag.current?.moved) return;
                 pressedAt.current = Date.now();
+                // o menu vai por cima: o "soltar" deste dedo pode nunca chegar aqui
+                for (const id of pointers.current.keys()) { try { bar.current?.releasePointerCapture(id); } catch { /* já solto */ } }
+                pointers.current.clear();
+                pinch.current = null;
                 drag.current = null;
                 setPreview(null);
                 navigator.vibrate?.(15);
                 fireContext(clientX, clientY, target);
             }, LONG_PRESS_MS);
         }
-        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+        try { (e.currentTarget as Element).setPointerCapture?.(e.pointerId); } catch { /* dedo que o navegador já soltou */ }
         pointers.current.set(e.pointerId, e.clientX);
         if (pointers.current.size === 2) {
             stopPress();

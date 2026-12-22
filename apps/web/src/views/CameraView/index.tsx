@@ -26,7 +26,7 @@
  * 2026.12.21 - Botão direito / toque longo na linha do tempo e nos movimentos do dia: opções (RecordingActions).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdCampaign, MdForward10, MdLightbulb, MdLightbulbOutline, MdMic, MdMicOff, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
+import { MdChevronLeft, MdChevronRight, MdDownload, MdFiberManualRecord, MdFullscreen, MdGridOn, MdPause, MdPlayArrow, MdReplay10, MdCampaign, MdForward10, MdLightbulb, MdLock, MdLightbulbOutline, MdMic, MdMicOff, MdOpenWith, MdSkipNext, MdSkipPrevious, MdStop, MdVideocamOff, MdVolumeOff, MdVolumeUp } from 'react-icons/md';
 import { toast } from 'react-toastify';
 import { formatDate, formatTime, streamName, toDateKey, type EventInfo, type OutageInfo, type PtzInfo, type SegmentInfo } from '@nvr/shared';
 import API, { notifyExports, urls } from '@/api';
@@ -430,7 +430,8 @@ export default function CameraView({ cameraId, cameraName = 'Câmera', allowLive
 function EventThumb({ ev, onClick, onMenu }: { ev: EventInfo, onClick: () => void, onMenu: (x: number, y: number) => void }) {
     const lp = useLongPress(onMenu);
     return (
-        <button className="panel w-36 shrink-0 select-none overflow-hidden text-left hover:border-accent" onClick={onClick} {...lp}>
+        <button className="panel relative w-36 shrink-0 select-none overflow-hidden text-left hover:border-accent" onClick={onClick} {...lp}>
+            {ev.protectedBy !== null && <span className="chip absolute right-1 top-1 bg-overlay-strong px-1 text-ink" title="Protegido: a limpeza automática não apaga"><MdLock className="text-tl-manual" /></span>}
             {ev.hasSnapshot
                 ? <img src={urls.eventSnapshot(ev.id)} alt="" loading="lazy" draggable={false} className="pointer-events-none aspect-video w-full bg-stage object-cover" />
                 : <div className="aspect-video w-full bg-stage" />}

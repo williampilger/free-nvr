@@ -39,7 +39,8 @@ export const GET = route<{ id: string }>({}, async ({ req, params, auth }) => {
         }),
     ]);
     const segments: SegmentInfo[] = segs.map(s => ({ id: s.id, startAt: s.startAt.toISOString(), endAt: s.endAt.toISOString(), sizeBytes: s.sizeBytes, hasMotion: s.hasMotion, keep: s.keep, quality: s.quality === 'sub' ? 'sub' : 'main' }));
-    const events: EventInfo[] = evs.map(e => toEventInfo(e, c.name));
+    const manuals = evs.filter(e => e.type === 'manual');
+    const events: EventInfo[] = evs.map(e => toEventInfo(e, c.name, manuals));
     const outages: OutageInfo[] = outs.map(o => ({
         kind: o.kind,
         startAt: (o.kind === 'system' && o.startAt < c.createdAt ? c.createdAt : o.startAt).toISOString(),

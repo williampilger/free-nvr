@@ -7,7 +7,7 @@
 import { prisma } from '@nvr/db';
 import { OBJECT_LABELS, type EventInfo } from '@nvr/shared';
 import { route } from '@/lib/authenticate';
-import { toEventInfo } from '@/server/events';
+import { manualsFor, toEventInfo } from '@/server/events';
 
 /** 🔐 ?cameraId=&before=ISO&limit=60&from=ISO&labels=person,vehicle ("other" inclui os sem rótulo, de antes da IA) */
 export const GET = route({}, async ({ req, auth }) => {
@@ -31,6 +31,7 @@ export const GET = route({}, async ({ req, auth }) => {
         orderBy: { startAt: 'desc' },
         take: limit,
     });
-    const events: EventInfo[] = rows.map(e => toEventInfo(e, e.Camera.name));
+    const manuals = await manualsFor(rows);
+    const events: EventInfo[] = rows.map(e => toEventInfo(e, e.Camera.name, manuals));
     return { events, hasMore: rows.length === limit };
 });

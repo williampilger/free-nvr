@@ -31,6 +31,16 @@ type Range = { s: number, e: number };
 const evRange = (e: EventInfo): Range => ({ s: new Date(e.startAt).getTime() - MARGIN_MS, e: (e.endAt ? new Date(e.endAt).getTime() : Date.now()) + MARGIN_MS });
 const span = (r: Range) => `${formatTime(r.s)} – ${formatTime(r.e)}`;
 
+type Protector = { id: number, when?: string, open?: boolean };
+const manualProtector = (m: EventInfo): Protector => ({ id: m.id, when: `${formatTime(m.startAt)} – ${m.endAt ? formatTime(m.endAt) : 'gravando'}`, open: !m.endAt });
+/** quem protege o evento: a própria gravação manual, ou a que cobre o movimento */
+const protectorOfEvent = (e: EventInfo, all: EventInfo[] = []): Protector | null => {
+    if (e.type === 'manual') return manualProtector(e);
+    if (e.protectedBy === null || e.protectedBy === undefined) return null;
+    const m = all.find(x => x.id === e.protectedBy);
+    return m ? manualProtector(m) : { id: e.protectedBy };
+};
+
 export type AtTime = {
     cameraId: number
     cameraName: string
@@ -77,15 +87,16 @@ export function useRecordingActions(opts: {
         const res = await API.recordings.protect({ cameraId, startAt: new Date(r.s).toISOString(), endAt: new Date(Math.min(r.e, Date.now())).toISOString() });
         if (res.success) opts.onChanged?.();
     };
-    const unprotect = async (e: EventInfo) => {
-        if (!e.endAt) { toast.error('Pare a gravação manual antes de tirar a proteção'); return; }
-        if (!await confirm('Tirar a proteção?', <>A gravação manual de {formatTime(e.startAt)} a {formatTime(e.endAt)} volta a seguir a limpeza automática (pode ser apagada quando passar do tempo de guarda).</>, { ok: 'Tirar a proteção' })) return;
-        const res = await API.events.removeManual(e.id);
+    /** `m`: a gravação manual que protege (horário, quando se sabe) */
+    const unprotect = async (m: Protector) => {
+        if (m.open) { toast.error('Pare a gravação manual antes de tirar a proteção'); return; }
+        if (!await confirm('Tirar a proteção?', <>{m.when ? <>A gravação manual {m.when}</> : 'Este trecho'} volta a seguir a limpeza automática (pode ser apagado quando passar do tempo de guarda).</>, { ok: 'Tirar a proteção' })) return;
+        const res = await API.events.removeManual(m.id);
         if (res.success) opts.onChanged?.();
     };
-    /** proteger / tirar a proteção */
-    const protectItem = (cameraId: number, r: Range, manual: EventInfo | undefined, what: string): MenuItem | null => {
-        if (manual) return admin ? { icon: <MdRemoveModerator />, label: 'Tirar a proteção', hint: `Gravação manual ${formatTime(manual.startAt)} – ${manual.endAt ? formatTime(manual.endAt) : 'gravando'}`, onClick: () => void unprotect(manual) } : null;
+    /** proteger / tirar a proteção (só o admin tira) */
+    const protectItem = (cameraId: number, r: Range, prot: Protector | null, what: string): MenuItem | null => {
+        if (prot) return admin ? { icon: <MdRemoveModerator />, label: 'Tirar a proteção', hint: prot.when ? `Gravação manual ${prot.when}` : 'Protegido da limpeza automática', onClick: () => void unprotect(prot) } : null;
         return { icon: <MdShield />, label: `Proteger ${what}`, hint: `${span(r)} · a limpeza automática não apaga`, onClick: () => void protect(cameraId, r) };
     };
 
@@ -118,7 +129,8 @@ export function useRecordingActions(opts: {
         }
         if (!ev && !seg) items.push({ label: 'Sem gravação neste horário', disabled: true, onClick: () => { /* nada */ } });
         const cutR = ev ? evRange(ev) : segR;
-        const prot = cutR && protectItem(a.cameraId, cutR, manualAt, ev && ev.type === 'motion' ? 'o movimento' : 'este trecho');
+        const protector = manualAt ? manualProtector(manualAt) : ev ? protectorOfEvent(ev, a.events) : null;
+        const prot = cutR && protectItem(a.cameraId, cutR, protector, ev && ev.type === 'motion' ? 'o movimento' : 'este trecho');
         if (prot) items.push('sep', prot);
         if (opts.onCut && cutR) items.push('sep', { icon: <MdContentCut />, label: 'Marcar no recorte', hint: 'Para ajustar o início e o fim', onClick: () => opts.onCut!(a.cameraId, cutR) });
         items.push('sep', { icon: <MdLink />, label: 'Copiar o link deste momento', onClick: () => void copyLink(a.cameraId, a.t) });
@@ -140,7 +152,7 @@ export function useRecordingActions(opts: {
             ...eventVideoItems(e, r),
         ];
         if (e.hasSnapshot) items.push({ icon: <MdImage />, label: 'Ver a foto', onClick: () => window.open(urls.eventSnapshot(e.id), '_blank') });
-        const prot = protectItem(e.cameraId, r, e.type === 'manual' ? e : undefined, 'o vídeo do movimento');
+        const prot = protectItem(e.cameraId, r, protectorOfEvent(e), 'o vídeo do movimento');
         if (prot) items.push(prot);
         if (admin && e.type === 'motion') {
             items.push('sep', {

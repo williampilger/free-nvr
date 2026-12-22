@@ -10,7 +10,7 @@
  */
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { MdMoreVert } from 'react-icons/md';
+import { MdLock, MdMoreVert } from 'react-icons/md';
 import { formatDate, formatDuration, formatTime, OBJECT_LABEL_NAME, OBJECT_LABELS, toDateKey, type CameraInfo, type EventInfo, type ObjectLabel } from '@nvr/shared';
 import API, { urls } from '@/api';
 import { EventSnapshot, LabelChip, OBJECT_ICON } from '@/components/ObjectLabel';
@@ -93,6 +93,7 @@ function EventCard({ e, onMenu }: { e: EventInfo, onMenu: (x: number, y: number)
                 <div className="relative">
                     {e.hasSnapshot ? <EventSnapshot ev={e} src={urls.eventSnapshot(e.id)} /> : <div className="aspect-video w-full bg-stage" />}
                     {e.label && <LabelChip label={e.label} className="absolute left-1.5 top-1.5" />}
+                    {e.protectedBy !== null && <span className="chip absolute right-1.5 top-1.5 bg-overlay-strong text-ink" title="Protegido: a limpeza automática não apaga"><MdLock className="text-tl-manual" /> Protegido</span>}
                 </div>
                 <div className="px-2 py-1.5 pr-8">
                     <div className="truncate text-[13px] font-semibold">{e.cameraName}</div>

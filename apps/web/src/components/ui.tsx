@@ -7,6 +7,7 @@
  *
  * ⚠️ Cores SOMENTE via tokens do tema (globals.css). Reutilize estes componentes nas telas.
  * Navegação: barra no topo no computador; abas fixas embaixo no celular (alcance do polegar).
+ * 2026.12.21 - Assinatura (DevCredit) em todas as telas: estava escondida no ao vivo (tela inicial) e no celular.
  */
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -103,7 +104,8 @@ export function Page({ children, wide, full, admin }: { children: ReactNode, wid
             <main className={full ? 'w-full flex-1' : `mx-auto w-full flex-1 px-4 py-5 ${wide ? 'max-w-7xl' : 'max-w-3xl'}`}>
                 {ok ? children : <Spinner />}
             </main>
-            {!full && <footer className="hidden justify-center py-4 md:flex"><DevCredit /></footer>}
+            {/* assinatura em todas as telas, também no ao vivo e no celular (acima das abas) */}
+            <footer className="flex justify-center py-4"><DevCredit /></footer>
             {ok && <ExportsTray />}
             <TabBar />
         </div>
