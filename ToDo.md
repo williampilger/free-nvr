@@ -8,7 +8,9 @@
   - [ ] backup da configuração numa pasta que vá para outro disco (fora do `backup.sh`)
 - [ ] Testar com câmeras de verdade: Intelbras/Dahua, XMeye, Tapo, uma ONVIF genérica, uma H.265
 - [ ] Testar no celular (Android e iPhone) e instalar o PWA
-- [x] CI (`.github/workflows/ci.yml`): lint, typecheck, test, build e `docker build`
+- [x] CI (`.github/workflows/ci.yml`): lint, typecheck, test, build e publicação das imagens no GHCR (x86-64)
+- [ ] Depois do 1º push com publicação: deixar `free-nvr-web` e `free-nvr-app` **públicos** no GitHub (Packages › Package settings) e testar o README numa máquina sem login
+- [ ] Imagens prontas também para ARM64
 
 ## Funcionalidades
 - [ ] Zonas/máscaras de movimento (desenhar na imagem)

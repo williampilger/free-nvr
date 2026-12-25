@@ -1,0 +1,19 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Free NVR - usa as imagens prontas do GitHub (GHCR) em vez de compilar. Só x86-64 e só na raiz (sem NVR_BASE_PATH).
+#
+# Ligar: no .env, COMPOSE_FILE=docker-compose.yml:docker-compose.imagens.yml
+#   Subir: `docker compose up -d` | Atualizar: `git pull && docker compose pull && docker compose up -d`
+#
+# NVR_TAG (opcional, no .env): `latest` (padrão) ou `raiz-<commit completo>`, para fixar uma versão.
+# ⚠️ Precisa do Docker Compose 2.24 ou mais novo (`!reset`).
+# ─────────────────────────────────────────────────────────────────────────────
+services:
+  init:
+    image: ghcr.io/williampilger/free-nvr-app:${NVR_TAG:-latest}
+    build: !reset null
+  recorder:
+    image: ghcr.io/williampilger/free-nvr-app:${NVR_TAG:-latest}
+    build: !reset null
+  web:
+    image: ghcr.io/williampilger/free-nvr-web:${NVR_TAG:-latest}
+    build: !reset null

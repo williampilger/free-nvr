@@ -2,6 +2,10 @@
 # by: will.i.am                   |  github.com/williampilger
 #
 # 2026.12.14 - CI: lint, tipos, testes, migrations num SQLite limpo, build do Next e das imagens Docker
+# 2026.12.25 - Push na main publica as imagens (x86-64) no GHCR. Pull request só compila, sem publicar.
+#   `latest` e `raiz-<commit>`: para qualquer pessoa, sistema na raiz (docker-compose.imagens.yml, README)
+#   `<commit>`                : servidor do autor, sistema em /cameras (docs/deploy.md > Servidor do autor)
+#   O `app` não depende do caminho: é a mesma imagem nas três tags.
 name: CI
 
 on:
@@ -31,22 +35,61 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: imagem web
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: imagem web (raiz)
         uses: docker/build-push-action@v6
         with:
           context: .
           target: web
-          push: false
+          push: ${{ github.event_name == 'push' }}
+          provenance: false
+          tags: |
+            ghcr.io/${{ github.repository }}-web:latest
+            ghcr.io/${{ github.repository }}-web:raiz-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: imagem web (/cameras, servidor do autor)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web
+          # caminho do sony (o Next embute nas páginas): tem que ser igual ao NVR_BASE_PATH do .env de lá
+          build-args: NVR_BASE_PATH=/cameras
+          push: ${{ github.event_name == 'push' }}
+          provenance: false
+          tags: ghcr.io/${{ github.repository }}-web:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
       - name: imagem app (recorder/init)
         uses: docker/build-push-action@v6
         with:
           context: .
           target: app
-          push: false
+          push: ${{ github.event_name == 'push' }}
+          provenance: false
+          tags: |
+            ghcr.io/${{ github.repository }}-app:latest
+            ghcr.io/${{ github.repository }}-app:raiz-${{ github.sha }}
+            ghcr.io/${{ github.repository }}-app:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

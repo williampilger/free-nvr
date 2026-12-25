@@ -8,8 +8,10 @@ cp .env.sample .env      # opcional
 docker compose up -d --build
 ```
 
+Em x86-64 dá para usar as **imagens prontas**, sem compilar: `COMPOSE_FILE=docker-compose.yml:docker-compose.imagens.yml` no `.env` e `docker compose up -d` (passo a passo no [README](../README.md#instalação)).
+
 - Primeiro acesso em `http://<ip>:3080`, **logo em seguida**.
-- Atualizar: `git pull && docker compose up -d --build`. Logs: `docker compose logs -f --tail=200` (ou só um serviço: `... logs -f recorder`).
+- Atualizar: `git pull && docker compose up -d --build` (imagens prontas: `git pull && docker compose pull && docker compose up -d`). Logs: `docker compose logs -f --tail=200` (ou só um serviço: `... logs -f recorder`).
 - Portas usadas na máquina (rede do host): `PORT` (3080) e `PORT+1` (Next interno, 127.0.0.1), `1984` e `8554` (go2rtc, 127.0.0.1), `8555` (WebRTC, aberta). Conflito com outra coisa? Mude no `.env` (`ss -ltnup` mostra o que já está em uso).
 - Requisitos: qualquer Linux com Docker (x86-64 ou ARM64). Gravando sem converter (o padrão), a CPU quase não trabalha: um Raspberry Pi 4 dá conta de várias câmeras. O que pesa é a detecção de movimento (use a transmissão secundária) e o **Converter para H.264**.
 - Disco: H.264 1080p a ~2 Mbit/s ≈ **21 GB por câmera por dia** gravando o tempo todo. Ajuste a retenção em Configurar.
@@ -53,7 +55,8 @@ Caddy: `cameras.exemplo.com { reverse_proxy 127.0.0.1:3080 }` (já faz tudo isso
 ## Num caminho do domínio (vários apps no mesmo endereço)
 
 Com `NVR_BASE_PATH=/cameras` no `.env` o sistema fica em `https://intranet.exemplo.com/cameras`, e continua respondendo
-no `http://ip:porta` (que leva para `/cameras`). É usado no **build**: mudou, `docker compose up -d --build`.
+no `http://ip:porta` (que leva para `/cameras`). É usado no **build**: mudou, `docker compose up -d --build`. As imagens
+prontas são da raiz: com caminho, compile na máquina.
 
 nginx (o gateway espera o caminho inteiro: `proxy_pass` **sem** caminho no fim):
 
@@ -66,6 +69,18 @@ location ~ ^/cameras(/|$) {
 
 ⚠️ Apps no mesmo domínio são o **mesmo site** para o navegador: o cookie do Free NVR fica em `Path=/cameras`, mas uma
 falha de segurança em outro app do mesmo domínio consegue usar o login daqui. Junte só apps em que você confia (os seus).
+
+## Imagens publicadas
+
+O workflow **CI** publica a cada push na `main`, depois de lint, tipos e testes (só x86-64):
+
+| Imagem (`ghcr.io/williampilger/...`) | Tags | Para quê |
+|---|---|---|
+| `free-nvr-web` | `latest`, `raiz-<commit>` | qualquer pessoa: sistema na raiz |
+| `free-nvr-web` | `<commit>` | servidor do autor: sistema em `/cameras` |
+| `free-nvr-app` (recorder e init) | as três | igual nos dois casos |
+
+Num fork, o CI publica no GHCR do dono do fork. Troque o endereço no `docker-compose.imagens.yml`.
 
 ## Servidor do autor (sony)
 
@@ -80,8 +95,8 @@ LAN/Tailscale (com WebRTC).
    ```
    No `.env`: `PORT=26010`, `NVR_BASE_PATH=/cameras`, `NVR_BIND=0.0.0.0` (IP:porta na LAN/Tailscale; `127.0.0.1` = só pelo
    domínio), `NVR_RECORDINGS_DIR=<disco com espaço>`, `NVR_BACKUPS_DIR=<pasta fora do repo>`, `PUID`/`PGID` (`id -u` / `id -g`),
-   `GOOGLE_CHAT_WEBHOOK` se quiser avisos.
-2. Subir: `npm run deploy:sony` (= `docker compose up -d --build`; o primeiro build demora). Conferir: `docker compose ps`
+   `GOOGLE_CHAT_WEBHOOK` se quiser avisos. **Sem** `COMPOSE_FILE`: aqui quem baixa as imagens é o `deploy.sh`.
+2. Subir: `npm run redeploy:sony` (baixa as imagens prontas; antes, `docker login ghcr.io`, ver `infrastructure/sony/deploy.md`). Conferir: `docker compose ps`
    (web e go2rtc `healthy`) e `curl -sL 127.0.0.1:26010/api/health`.
 3. **Primeiro acesso logo em seguida**: `http://sony:26010` (LAN/Tailscale).
 4. nginx (`/etc/nginx/sites-available/pilgerdev`): o `map` uma vez no arquivo e o `server` do `intranet`:
@@ -115,7 +130,12 @@ LAN/Tailscale (com WebRTC).
    ```
    `sudo nginx -t && sudo systemctl reload nginx`.
 5. DNS: `cloudflared tunnel route dns pilgerdev intranet.pilger.dev.br`.
-6. Atualizar depois: `npm run redeploy:sony`.
+6. Atualizar depois: `git push`, esperar o workflow **CI** ficar verde (publica as imagens no GHCR) e `npm run redeploy:sony`.
+   Ele chama o `infrastructure/sony/deploy.sh free-nvr`: baixa as imagens, para o sistema, roda o `init`, sobe a versão nova e volta sozinho
+   para a anterior se ela não ficar saudável. A gravação para durante esse tempo.
+   - Voltar de versão: `../infrastructure/sony/deploy.sh free-nvr --anterior`. Não desfaz migration.
+   - Plano B, sem o GitHub: `npm run deploy:sony` compila no próprio sony (usa bastante RAM).
+   - ⚠️ O `/cameras` das imagens prontas está no `.github/workflows/ci.yml`: mudou o `NVR_BASE_PATH` no `.env`, mude lá também.
 
 Próximo app particular: outro `location ~ ^/<nome>(/|$)` no mesmo `server` (com o app configurado para viver nesse caminho).
 

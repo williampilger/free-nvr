@@ -1,5 +1,6 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Free NVR - containers. Subir/atualizar: `docker compose up -d --build` (ou `npm run up`)
+# Sem compilar (imagens prontas, x86-64): docker-compose.imagens.yml
 #
 #   init     : migrations do banco + go2rtc.yaml (roda e sai, antes de todos)
 #   go2rtc   : motor de vídeo (imagem oficial): conecta nas câmeras, entrega o ao vivo e repassa o vídeo ao recorder.
